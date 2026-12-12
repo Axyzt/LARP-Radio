@@ -2,79 +2,98 @@ SPOTIFY RADIO v2.0.1
 
 ESPAÑOL
 
-Instalación limpia
-1. Crea una copia aislada del juego y del runner. Cierra el runner y los
-   auxiliares de Spotify Radio. No uses la instalación que utilizas para jugar.
-2. Ejecuta SpotifyRadioSetup.exe. Selecciona la carpeta del runner y la carpeta
-   del juego que contiene los recursos originales admitidos.
+Instalar o actualizar
+1. Descarga SpotifyRadio-v2.0.1.zip. En PowerShell, ejecuta
+   Get-FileHash .\SpotifyRadio-v2.0.1.zip -Algorithm SHA256
+   y compara el resultado con SpotifyRadio-v2.0.1.zip.sha256. Extrae el ZIP.
+2. Cierra el runner y espera a que se cierren los auxiliares de Spotify Radio.
+   Abre SpotifyRadioSetup.exe. Selecciona la carpeta del runner y, si se
+   solicita, la carpeta del juego con los recursos admitidos.
 3. Elige ViceHook o VISE. Si solo hay uno compatible, puedes usar Detección
-   automática. Si aparecen ambos, selecciona uno explícitamente. El instalador
-   instala solo su adaptador y deja intactos los loaders y otros mods.
-4. Pulsa Instalar. El instalador verifica los recursos, realiza la operación
-   transaccional y conserva el INI y los respaldos originales.
-5. Con el runner cerrado, elige la fuente:
-   - Spotify: abre Configurar audio y sigue la guía para asignar solo Spotify a
-     una salida alternativa que no se oiga físicamente. Deja Spotify abierto.
-   - Música local: selecciona una carpeta. Spotify e Internet no son necesarios.
-   - YTMDesktop: usa la aplicación de escritorio, no una pestaña del navegador.
-     Déjala sin silenciar y sigue las instrucciones de salida del instalador.
-     La captura y los controles dependen de la sesión y ruta de audio de la
-     aplicación de escritorio. No se garantiza cada versión de YTMDesktop.
-6. Inicia el runner con el loader seleccionado. Para cambiar el loader o la
-   fuente, cierra el runner y vuelve al instalador. No hace falta desinstalar
-   primero para cambiar entre ViceHook y VISE.
+   automática. Usa Instalar en una instalación nueva o Actualizar en una
+   existente. Para migrar, selecciona el otro cargador y pulsa Cambiar cargador.
+4. Con el runner cerrado, elige la fuente en el instalador.
+   - Spotify: abre Spotify de escritorio y reproduce en Este equipo. En
+     Configurar audio, asigna solo Spotify a una salida alternativa inaudible.
+     Mantén el runner en su salida habitual y pulsa Confirmar y probar.
+   - YTMDesktop: usa la aplicación de escritorio y mantenla sin silenciar.
+     Asígnala a una salida alternativa inaudible, distinta de la predeterminada,
+     y pulsa Confirmar y probar. Una pestaña del navegador queda fuera de este
+     flujo.
+   - Música local: elige una carpeta. Puedes incluir subcarpetas y reproducir
+     en orden aleatorio. MP3, FLAC, WAV, M4A, AAC y WMA dependen de los códecs de
+     Windows Media Foundation. Esta fuente funciona sin Internet y puede usar
+     la salida de audio habitual.
+5. Abre el runner y sintoniza Spotify Radio, YT Music Radio o Local Music Radio,
+   según la fuente. Si varios runners comparten los recursos del juego, el
+   instalador puede conservar el logo común. Cambia fuente o cargador con el
+   runner cerrado.
 
-Controles: con Spotify Radio sintonizada y la rueda abierta, J/Cuadrado-X va a
-la pista anterior; L/Círculo-B va a la siguiente. Ctrl+Alt+K alterna reproducir y
-pausar. Son experimentales y se pueden configurar o desactivar desde [Controls].
+Controles experimentales
+Enfoca el juego, abre el selector y selecciona y resalta nuestra estación.
+J o Cuadrado/X retrocede una pista. L o Círculo/B avanza una pista.
+Ctrl+Alt+K alterna reproducción y pausa. Puedes ajustar o desactivar las
+asignaciones en [Controls] de SpotifyRadio.ini.
 
-Desinstalar
-1. Cierra el runner y espera a que finalicen los auxiliares.
-2. Abre el mismo instalador, selecciona el runner y pulsa Desinstalar.
-3. El instalador conserva el INI y restaura recursos originales solo cuando la
-   última instalación asociada ya no los utiliza y sus respaldos se verifican.
-   Si un manifiesto falta o no se puede verificar, conserva los recursos y los
-   respaldos para evitar borrados inseguros.
+Desinstalar y restaurar
+1. Cierra el runner y sus auxiliares. En el instalador, selecciona la misma
+   carpeta del runner y pulsa Desinstalar.
+2. El instalador conserva el INI y restaura los recursos originales cuando
+   la última instalación registrada deja de usarlos y los respaldos se
+   verifican. Si falta el manifiesto o hay un aviso de integridad o titularidad,
+   conserva los respaldos y revisa los detalles antes de modificar recursos.
 
-El instalador incluye su propio runtime. El usuario final no necesita Node.js,
-Visual Studio, Git ni herramientas de desarrollo. Windows x64 debe disponer de
-los componentes de Windows Media Foundation usados por la música local.
+Requisitos y validación
+El instalador incluye su runtime. Usa Windows x64, recursos admitidos y un
+cargador ya instalado. Spotify y YTMDesktop requieren captura por proceso de
+WASAPI, disponible desde la compilación 20348 de Windows. Las tres fuentes se
+probaron con ViceHook y VISE en VODKA. Linux y Proton quedan pendientes.
 
 ENGLISH
 
-Clean installation
-1. Create an isolated copy of the game and runner. Close the runner and all
-   Spotify Radio helpers. Do not use the game installation you play with.
-2. Run SpotifyRadioSetup.exe. Select the runner folder and the game folder that
-   contains the supported original resources.
-3. Choose ViceHook or VISE. If only one is compatible, Automatic detection is
-   available. If both are present, choose one explicitly. The installer adds
-   only its selected adapter and leaves loaders and other mods intact.
-4. Click Install. The installer verifies resources, performs a transaction,
-   and preserves the INI and original-resource backups.
-5. With the runner closed, choose a source:
-   - Spotify: open Set up audio and assign only Spotify to an alternate output
-     that cannot be heard physically. Keep Spotify open.
-   - Local music: select a folder. Spotify and Internet are not required.
-   - YTMDesktop: use the desktop application, not a browser tab. Keep it
-     unmuted and follow the installer's output instructions. Capture and
-     controls depend on the desktop app's session and audio route.
-6. Start the runner with the selected loader. Close the runner before changing
-   loaders or sources. You do not need to uninstall to switch between loaders.
+Install or update
+1. Download SpotifyRadio-v2.0.1.zip. In PowerShell, run
+   Get-FileHash .\SpotifyRadio-v2.0.1.zip -Algorithm SHA256
+   and compare the result with SpotifyRadio-v2.0.1.zip.sha256. Extract the ZIP.
+2. Close the runner and wait for the Spotify Radio helpers to exit. Open
+   SpotifyRadioSetup.exe. Select the runner folder and, if requested, the
+   game folder with the supported resources.
+3. Choose ViceHook or VISE. Automatic detection is available when exactly
+   one compatible loader is installed. Choose Install for a new installation
+   or Update for an existing one. To migrate, select the other loader and
+   click Change loader.
+4. Select your source in the installer while the runner is closed.
+   - Spotify: open Spotify desktop and play on This computer. Under Set up
+     audio, assign only Spotify to an inaudible alternate output and keep the
+     runner on its normal output. Click Confirm and test.
+   - YTMDesktop: use the desktop app and keep it unmuted. Assign it to an
+     inaudible output separate from the Windows default and click Confirm
+     and test. Browser tabs are outside this setup.
+   - Local Music: choose a folder. Shuffle and subfolders are optional.
+     MP3, FLAC, WAV, M4A, AAC, and WMA support depends on Windows Media
+     Foundation codecs. Local playback works offline on the normal output.
+5. Open the runner and tune to Spotify Radio, YT Music Radio, or Local Music
+   Radio, depending on the source. When runners share game resources, the
+   installer may keep their shared logo. Close the runner before changing
+   the source or loader.
 
-Controls: with Spotify Radio selected and the radio wheel open, J/Square-X goes
-to the previous track; L/Circle-B goes to the next track. Ctrl+Alt+K toggles
-play and pause. The controls are experimental. Edit [Controls] to change or
-disable them.
+Experimental controls
+With the game focused, open the selector and select and highlight the custom
+station. Press J or Square/X for the previous track and L or Circle/B for
+the next track. Ctrl+Alt+K toggles playback. Change or disable assignments
+under [Controls] in SpotifyRadio.ini.
 
-Uninstall
-1. Close the runner and wait for the helpers to exit.
-2. Open the same installer, select the runner, and click Uninstall.
-3. The installer preserves the INI and restores original resources only when no
-   registered installation still uses them and their backups verify. If a
-   manifest is missing or cannot be verified, it keeps resources and backups
-   to avoid unsafe removal.
+Uninstall and restore
+1. Close the runner and its helpers. Open the installer, select the same
+   runner folder, and click Uninstall.
+2. Setup keeps the INI and restores verified original resources after the
+   last registered installation stops using them. If the manifest is missing
+   or setup reports an integrity or ownership warning, keep the backups and
+   review the details before modifying resources.
 
-The installer includes its own runtime. End users do not need Node.js, Visual
-Studio, Git, or development tools. Windows x64 must have the Windows Media
-Foundation components used by local music.
+Requirements and validation
+Setup includes its runtime. Use Windows x64, supported resources, and a
+loader already installed. Spotify and YTMDesktop require WASAPI process
+loopback, available starting with Windows build 20348. All three sources
+were tested with ViceHook and VISE in VODKA. Linux and Proton support is
+deferred.

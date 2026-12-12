@@ -1,16 +1,14 @@
 # Changelog
 
-## 2.0.1 experimental
+## 2.0.1
 
-- Keep YTMDesktop track metadata current using GSMTC change notifications, retry polling while tuned in and a checked window-caption fallback. The existing native layout and native-query paths are shared by all sources.
-- Pause on receiver power-off and resume only playback owned by the mod. Switching between active receivers keeps playback running. The existing optional YTMDesktop first tune-in remains configurable.
-- Accept controller-prefixed portable volume labels for Low, Medium and Loud. Apply the level through the existing spatial gain.
-- Remember validated runner and game folders in the bilingual installer, and remove the retired loader's mod logs during migration.
-- Allow the sole recorded runner in a recovered ownership manifest to update its logo after explicit confirmation and verification of both backups. Keep the existing shared-resource restoration guard.
-- Keep receiver transport decisions shared across sources and loaders. Silence a headset tuned away from our station without pausing the source, and require a verified power-off to request a pause.
-- Accept direct X/B and J/L track changes only while the native radio selector is active, our station is selected and highlighted, and the game has focus.
-- Carry forward the verified Node.js runtime and transaction recovery hardening from the local v2.0.0 maintenance work.
-- Apply the matching Spotify Radio, YT Music Radio or Local Music Radio artwork when saving the source with the runner closed. The existing native selector uses the same source name for all 13 localization tables in the verified game build. Preserve the original archive backup and the shared logo while other runners depend on it.
+- Apply the source’s artwork with the runner closed and show Spotify Radio, YT Music Radio, or Local Music Radio in the native selector. Preserve shared artwork and verified original-resource backups.
+- Keep YTMDesktop title and artist current with GSMTC events, bounded retry polling while tuned in, and a window-caption fallback. Spotify and local music retain their existing native metadata paths.
+- Preserve playback when switching active receivers. Pause on confirmed power-off and resume only playback paused by the mod. Tuning away on headphones silences the mod without pausing the source.
+- Require an open native selector, the custom station selected and highlighted, and game focus for direct X/B and J/L track changes.
+- Apply portable radio Low, Medium, and Loud levels to spatial gain without restarting playback. Preserve the 35-meter exterior vehicle range.
+- Remember validated runner and game folders, preserve preferences during loader migration, and remove the previous adapter’s own logs. Strengthen transaction recovery and update the bundled Node.js runtime.
+- Validated Spotify, YTMDesktop, and Local Music in VODKA with both ViceHook and VISE.
 
 ## 2.0.0
 
