@@ -8,6 +8,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "../src/spatial-radio/AudioSource.h"
 #include "../src/radio-trial/MetadataRefresh.h"
 #include "../src/radio-trial/PortableUi.h"
 
@@ -409,6 +410,97 @@ void verifyNativeStationRecognition() {
     desktop.store(nullptr);
 }
 
+void verifySourceNames() {
+    gameBase = 0x10000000;
+    dispatchSite = gameBase + dispatchReturn;
+    original = nativeProperty;
+    originalPass = originalLayout;
+    setRaw = nativeSetter;
+    emitRawNotification = emitRaw;
+    DesktopBridge bridge{};
+    bridge.sequence = 100;
+    desktop.store(&bridge);
+
+    struct Source {
+        const wchar_t* ini;
+        const char* name;
+    };
+    const Source sources[]{
+        {L"\ufeff[Source]\r\nMode=app\r\n", "Spotify Radio"},
+        {L"\ufeff[Source]\r\nMode=ytmdesktop\r\n", "YT Music Radio"},
+        {L"\ufeff[Source]\r\nMode=folder\r\n", "Local Music Radio"},
+    };
+    // English, Brazilian Portuguese, simplified Chinese, traditional Chinese,
+    // French, German, Italian, Japanese, Korean, Latin American Spanish,
+    // Polish, Russian and European Spanish, in archive order.
+    const char* localized[]{
+        "WKTT", "WKTT", u8"\u6d1e\u82e5\u89c2\u706b", u8"\u771f\u76f8\u5927\u63ed\u79d8",
+        "WKTT", "WKTT", "WKTT", "~fo|FontName=$font7~WKTT~fo~", "WKTT",
+        "WKTT (Sabemos la verdad)", "WKTT", "WKTT", "NSLV"
+    };
+    wchar_t tempDir[MAX_PATH]{};
+    const DWORD characters=GetTempPathW(ARRAYSIZE(tempDir), tempDir);
+    assert(characters && characters<ARRAYSIZE(tempDir));
+    for (const auto& source : sources) {
+        wchar_t ini[MAX_PATH]{};
+        assert(GetTempFileNameW(tempDir, L"srr", 0, ini));
+        FILE* file = nullptr;
+        assert(_wfopen_s(&file, ini, L"wb") == 0 && file);
+        const size_t length = std::wcslen(source.ini);
+        assert(std::fwrite(source.ini, sizeof(wchar_t), length, file) == length);
+        assert(std::fclose(file) == 0);
+        setStationSource(AudioSource::load(ini).mode);
+        assert(DeleteFileW(ini));
+        assert(!std::strcmp(stationName(), source.name));
+
+        Layout layout;
+        Widget label(mediaTitle, 0, ""), title(songTitle, 1, ""), artist(artistName, 2, "");
+        layout.registry[0] = label.address();
+        layout.registry[1] = title.address();
+        layout.registry[2] = artist.address();
+        title.notify(textProperty);
+        artist.notify(textProperty);
+        for (const auto* originalLabel : localized) {
+            label.replace(originalLabel);
+            label.notify(rawProperty);
+            assert(label.shows(source.name));
+            const unsigned nameWrites = label.writes;
+            label.notify(rawProperty);
+            assert(label.writes == nameWrites);
+
+            title.replace("Previous song");
+            artist.replace("Previous artist");
+            publish(bridge, "Next song", "Next artist");
+            propertyEvents.clear();
+            layout.pass();
+            assert(title.shows("Next song") && artist.shows("Next artist"));
+            assert((propertyEvents == std::vector<char>{'T', 'R', 'T', 'R'}));
+            publish(bridge, "Autoplay next", "Another artist");
+            layout.pass();
+            assert(title.shows("Autoplay next") && artist.shows("Another artist"));
+            assert(label.shows(source.name) && label.writes == nameWrites);
+        }
+
+        // A data.rpf installation can supply Spotify Radio in place of WKTT.
+        label.replace("Spotify Radio");
+        setNativeBackend(true);
+        label.notify(rawProperty);
+        assert(label.shows(source.name));
+        setNativeBackend(false);
+
+        const unsigned nameWrites = label.writes;
+        label.replace("WKTT News");
+        label.notify(rawProperty);
+        publish(bridge, "Must not appear", "Wrong station");
+        queueTrackChange(bridge, true);
+        layout.pass();
+        assert(label.shows("WKTT News") && label.writes == nameWrites);
+        assert(title.shows("Autoplay next") && artist.shows("Another artist"));
+    }
+    desktop.store(nullptr);
+    setStationSource(AudioSource::Mode::Spotify);
+}
+
 void verifyPortableObserver() {
     using namespace spotify_radio;
     portable_ui::setEnabled(true);
@@ -417,6 +509,7 @@ void verifyPortableObserver() {
     Widget volume(124, 3, "Volumen (Alto)");
     Widget title(songTitle, 4, "Original");
     station.notify(rawProperty);
+    assert(selectorOwnLabel.load());
     action.notify(rawProperty);
     volume.notify(textProperty);
     assert(portable_ui::current().station == PortableStation::Ours);
@@ -431,6 +524,7 @@ void verifyPortableObserver() {
     assert(portable_ui::current().styleOff && title.writes == 0);
     station.replace("Another station");
     station.notify(rawProperty);
+    assert(!selectorOwnLabel.load());
     assert(portable_ui::current().station == PortableStation::Other);
     assert(portable_ui::current().prompt == PowerPrompt::Unknown && portable_ui::current().volume == 0);
     portable_ui::setEnabled(false);
@@ -442,5 +536,6 @@ int main() {
     verifyLayout();
     verifyNativeStationRecognition();
     verifyPortableObserver();
-    std::puts("Native metadata PASS: WKTT and Spotify Radio labels, large indexed layouts, three-source snapshots, widget rebuilds, station isolation, diagnostics and ordered Text/RawText.");
+    verifySourceNames();
+    std::puts("Native metadata PASS: 13 locale entries, three names from the installer INI, automatic and manual metadata changes, widget rebuilds, station isolation and ordered Text/RawText.");
 }

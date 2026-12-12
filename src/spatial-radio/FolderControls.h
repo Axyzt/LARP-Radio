@@ -5,6 +5,17 @@
 namespace folder_radio {
 inline constexpr DWORD selectorInputInterval = 12; // Shorter sampling only inside the active radio selector.
 
+inline void publishDesktopCommand(volatile LONG& word, unsigned pressed) {
+    LONG previous = InterlockedCompareExchange(&word, 0, 0);
+    for (;;) {
+        const auto serial = (static_cast<uint32_t>(previous) >> 7) + 1;
+        const auto next = static_cast<LONG>((serial << 7) | (pressed & 7));
+        const LONG observed = InterlockedCompareExchange(&word, next, previous);
+        if (observed == previous) return;
+        previous = observed;
+    }
+}
+
 struct ControlInput {
     explicit ControlInput(const std::wstring& ini) {
         const auto setting = [&](const wchar_t* key, UINT fallback, UINT limit) {
@@ -26,46 +37,52 @@ struct ControlInput {
 
     bool isEnabled() const { return enabled; }
 
-    unsigned poll(DWORD pid, bool selected, bool selectorOpen) {
-        if (!enabled) return 0;
-        DWORD foreground = 0;
-        GetWindowThreadProcessId(GetForegroundWindow(), &foreground);
-        if (foreground != pid) { ready = selectorReady = false; return 0; }
-
-        const auto down = [](UINT key) { return key && (GetAsyncKeyState(static_cast<int>(key)) & 0x8000); };
+    unsigned pollLegacy(DWORD pid, bool selected) {
+        if (!enabled || !foreground(pid)) { ready = false; return 0; }
         const bool chord = down(VK_CONTROL) && down(VK_MENU);
-        const bool direct = selected && selectorOpen;
-        XINPUT_STATE state{};
-        WORD rawPad = 0;
-        if (modifier || (direct && (radioNextPad || radioPreviousPad))) {
-            for (DWORD slot = 0; slot < XUSER_MAX_COUNT; ++slot) {
-                if (XInputGetState(slot, &state) != ERROR_SUCCESS) continue;
-                rawPad = state.Gamepad.wButtons;
-                break;
-            }
-        }
-        const WORD pad = modifier && (rawPad & modifier) == modifier ? rawPad : 0;
-        const auto held = [](WORD state, UINT binding) { return binding && (state & binding) == binding; };
-
+        const WORD rawPad = modifier ? currentPad() : 0;
+        const WORD pad = held(rawPad, modifier) ? rawPad : 0;
         unsigned active = 0;
         for (size_t i : {0u, 3u, 4u})
             if ((chord && down(keys[i])) || held(pad, buttons[i])) active |= 1u << i;
         const auto pressed = selected && ready ? active & ~previous : 0;
         previous = active;
         ready = true;
+        return pressed;
+    }
 
-        unsigned track = 0;
-        if (direct) {
-            if (down(keys[1]) || held(rawPad, radioNextPad)) track |= 2;
-            if (down(keys[2]) || held(rawPad, radioPreviousPad)) track |= 4;
+    unsigned pollTrack(DWORD pid, bool selectorOpen) {
+        if (!enabled || !selectorOpen || !foreground(pid)) {
+            selectorReady = false;
+            return 0;
         }
-        const auto trackPressed = direct && selectorReady ? track & ~previousTrack : 0;
+        const WORD pad = radioNextPad || radioPreviousPad ? currentPad() : 0;
+        unsigned track = 0;
+        if (down(keys[1]) || held(pad, radioNextPad)) track |= 2;
+        if (down(keys[2]) || held(pad, radioPreviousPad)) track |= 4;
+        const auto pressed = selectorReady ? track & ~previousTrack : 0;
         previousTrack = track;
-        selectorReady = direct;
-        return pressed | trackPressed;
+        selectorReady = true;
+        return pressed;
     }
 
 private:
+    static bool foreground(DWORD pid) {
+        DWORD owner = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &owner);
+        return owner == pid;
+    }
+
+    static bool down(UINT key) { return key && (GetAsyncKeyState(static_cast<int>(key)) & 0x8000); }
+    static bool held(WORD state, UINT binding) { return binding && (state & binding) == binding; }
+
+    static WORD currentPad() {
+        XINPUT_STATE state{};
+        for (DWORD slot = 0; slot < XUSER_MAX_COUNT; ++slot)
+            if (XInputGetState(slot, &state) == ERROR_SUCCESS) return state.Gamepad.wButtons;
+        return 0;
+    }
+
     std::array<UINT, 5> keys{}, buttons{};
     UINT modifier = 0, radioNextPad = 0, radioPreviousPad = 0;
     unsigned previous = 0, previousTrack = 0;

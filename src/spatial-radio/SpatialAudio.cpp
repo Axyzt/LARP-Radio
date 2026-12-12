@@ -810,7 +810,7 @@ int runFolderMode(DWORD pid, const RadioLifetime& game, SpatialBridge* spatial, 
     FILETIME seen{};
     folder_radio::ControlInput controls(ini);
     std::string wheelTitle = "\x01", wheelArtist;
-    bool pausedByGame = false;
+    bool pausedByGame = false, pausedByReceiver = false;
     LONG lastDeviceCommand = 0;
     SpatialSample inputState{};
     while (game.alive()) {
@@ -830,12 +830,9 @@ int runFolderMode(DWORD pid, const RadioLifetime& game, SpatialBridge* spatial, 
         readSpatialSample(*spatial, inputState);
         const auto age = inputState.ageAt(now);
         const bool selected = (inputState.mode & selectedMode) && inputState.tick && age <= spatialSampleMaxAge;
-        const bool selector = selected && (inputState.mode & radioSelectorMode) && age <= 150;
         {
-            const auto pressed = controls.poll(pid, selected, selector);
+            const auto pressed = controls.pollLegacy(pid, selected);
             if (pressed & 1) cmd |= player.playing() ? folder_radio::kPause : folder_radio::kPlay;
-            if (pressed & 2) cmd |= folder_radio::kNext;
-            if (pressed & 4) cmd |= folder_radio::kPrev;
             if (pressed & 24) {
                 const float change = ((pressed & 8) ? 0.05f : 0.0f) - ((pressed & 16) ? 0.05f : 0.0f);
                 volumeSetting.adjust(ini.c_str(), change, radioVolume);
@@ -843,7 +840,10 @@ int runFolderMode(DWORD pid, const RadioLifetime& game, SpatialBridge* spatial, 
         }
         if (cmd) {
             player.command(cmd);
-            if (cmd & (folder_radio::kPlay | folder_radio::kPause)) pausedByGame = false;  // the player took over
+            if (cmd & (folder_radio::kPlay | folder_radio::kPause)) {
+                pausedByGame = false;
+                pausedByReceiver = false;
+            }
         }
         if (wheel) {  // the game's pause or map screen pauses the music, and resumes it only if we paused it
             const LONG screen = wheel->pauseStatus;
@@ -853,9 +853,14 @@ int runFolderMode(DWORD pid, const RadioLifetime& game, SpatialBridge* spatial, 
                 const auto mode = spotify_radio::deviceTransportMode(static_cast<uint32_t>(device));
                 const auto tick = static_cast<ULONGLONG>(InterlockedCompareExchange64(&wheel->tick, 0, 0));
                 if (tick && (now <= tick || now - tick <= 1000) && !(cmd & (folder_radio::kPlay | folder_radio::kPause))) {
-                    if (mode == spotify_radio::DeviceTransport::Listening) player.command(folder_radio::kPlay);
-                    if (mode == spotify_radio::DeviceTransport::Stopped) player.command(folder_radio::kPause);
-                    if (mode != spotify_radio::DeviceTransport::Idle) pausedByGame = false;
+                    if (mode == spotify_radio::DeviceTransport::Stopped && (player.playing() || pausedByGame)) {
+                        player.command(folder_radio::kPause);
+                        pausedByReceiver = true;
+                        pausedByGame = false;
+                    } else if (mode == spotify_radio::DeviceTransport::Listening && pausedByReceiver) {
+                        player.command(folder_radio::kPlay);
+                        pausedByReceiver = false;
+                    }
                 }
             }
             if (screen == 2 && player.playing() && !pausedByGame) { player.command(folder_radio::kPause); pausedByGame = true; }
@@ -887,6 +892,7 @@ int runFolderMode(DWORD pid, const RadioLifetime& game, SpatialBridge* spatial, 
                 }
             }
         }
+        const bool selector = selected && (inputState.mode & radioSelectorMode) && age <= 150;
         if (!game.alive(selector && controls.isEnabled() ? folder_radio::selectorInputInterval : 25)) break;
     }
     audio.join();
@@ -933,7 +939,6 @@ void appControls(DWORD pid, const RadioLifetime& game, SpatialBridge& spatial, c
                  folder_radio::ControlInput controls, std::atomic<float>& volume, spotify_radio::RadioVolumeSetting setting) {
     HANDLE map = nullptr;
     volatile LONG* wheel = nullptr;
-    unsigned serial = 0;
     const auto name = L"Local\\LarpSpotifyRadio-" + std::to_wstring(pid);
     const auto transportName = L"Local\\SpotifyRadio-Transport-" + std::to_wstring(pid);
     const HANDLE transportReady = CreateEventW(nullptr, FALSE, FALSE, transportName.c_str());
@@ -945,7 +950,7 @@ void appControls(DWORD pid, const RadioLifetime& game, SpatialBridge& spatial, c
         const bool selected = (inputState.mode & selectedMode) && inputState.tick && age <= spatialSampleMaxAge;
         const bool selector = selected && (inputState.mode & radioSelectorMode) && age <= 150;
         interval = selector ? folder_radio::selectorInputInterval : 30;
-        const auto pressed = controls.poll(pid, selected, selector);
+        const auto pressed = controls.pollLegacy(pid, selected);
         if (!pressed) continue;
         if (pressed & 7) {
             if (!map) {
@@ -953,7 +958,7 @@ void appControls(DWORD pid, const RadioLifetime& game, SpatialBridge& spatial, c
                 if (map) wheel = static_cast<volatile LONG*>(MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, 424));
             }
             if (wheel) {
-                InterlockedExchange(wheel + 104, static_cast<LONG>(((++serial & 0x1ffffffu) << 7) | (pressed & 7)));
+                folder_radio::publishDesktopCommand(wheel[104], pressed);
                 if (transportReady) SetEvent(transportReady);
             }
         }

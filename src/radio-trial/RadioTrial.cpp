@@ -27,6 +27,8 @@ RADIO_IMPORT void logLine(const char*);
 RADIO_IMPORT void showNotification(const char*);
 }
 
+#include "../spatial-radio/AudioSource.h"
+#include "../spatial-radio/FolderControls.h"
 #include "../spatial-radio/ModuleDirectory.h"
 #include "../spatial-radio/RadioLifetime.h"
 #include "DesktopBridge.h"
@@ -74,6 +76,7 @@ constexpr uint64_t countNative = 0xAF1FE2180E9DF134ull;
 constexpr uint64_t indexNative = 0x3F95236C1750883Bull;
 constexpr uint64_t nameNative = 0xFB9357464D7135EAull;
 constexpr uint64_t retuningNative = 0xB5DEB19A5EAE58C6ull;
+constexpr uintptr_t localRadioPowerQuery = 0x4c083b0;
 constexpr uint64_t pedNative = 0x6471F11FF69D8A77ull;
 constexpr uint64_t seatedNative = 0x124601077D955A79ull;
 
@@ -143,6 +146,17 @@ private:
     LockRoutine release;
     void* object;
 };
+
+bool localRadioPowerSupported(uintptr_t base) {
+    constexpr uint8_t query[]{0x48,0x83,0xec,0x28,0x48,0x8b,0x05,0x3d,0x4a,0xf5,0x05};
+    constexpr uint8_t power[]{0x48,0x85,0xc0,0x74,0x08,0x8a,0x80,0xd7,0x03,0,0};
+    return matches(base + localRadioPowerQuery, query) && matches(base + 0x4c083cd, power);
+}
+
+bool localRadioOff(uintptr_t base) {
+    RadioLock guard(base); // AUDIO::_GET_LOCAL_PLAYER_RADIO_IS_ON uses the same lock and query.
+    return reinterpret_cast<uint8_t (*)()>(base + localRadioPowerQuery)() == 0;
+}
 
 struct MetadataHeader {
     uint32_t flags;
@@ -417,6 +431,8 @@ void trial() {
                   spotifyKey, spotifyIndex, call(countNative));
     logLine(message);
     const auto settingsFile = moduleDirectory(radioModule) + L"SpotifyRadio.ini";
+    const auto sourceMode = AudioSource::load(settingsFile.c_str()).mode;
+    metadata_preview::setStationSource(sourceMode);
     wchar_t metadataBackend[48]{};
     GetPrivateProfileStringW(L"Compatibility", L"MetadataBackend", L"LayoutRefresh",
         metadataBackend, static_cast<DWORD>(std::size(metadataBackend)), settingsFile.c_str());
@@ -454,13 +470,24 @@ void trial() {
     const bool entryDiagnostics = GetPrivateProfileIntW(L"Diagnostics", L"RadioEntry", 0, settingsFile.c_str()) == 1;
     const bool controlsEnabled = GetPrivateProfileIntW(L"Controls", L"Enabled", 1, settingsFile.c_str()) == 1;
     const bool personalEnabled = GetPrivateProfileIntW(L"PersonalRadio", L"Enabled", 1, settingsFile.c_str()) == 1;
+    const bool canReadLocalRadioPower = personalEnabled && localRadioPowerSupported(base);
+    const bool canReadRadioSelector = controlsEnabled && pause_signal::selectorSupported(base);
+    if (controlsEnabled && !canReadRadioSelector) logLine("[RadioTrial] Native radio selector unavailable; direct track controls disabled.");
+    folder_radio::ControlInput trackControls(settingsFile);
+    const DWORD pid = GetCurrentProcessId();
+    const auto pidText = std::to_wstring(pid);
+    const bool folderSource = sourceMode == AudioSource::Mode::Folder;
+    const auto folderMapping = L"Local\\LarpRadioFolder-" + pidText;
+    const auto transportName = L"Local\\SpotifyRadio-Transport-" + pidText;
+    const HANDLE trackReady = canReadRadioSelector && !folderSource
+        ? CreateEventW(nullptr, FALSE, FALSE, transportName.c_str()) : nullptr;
     constexpr uint64_t onFootNative = 0x4C80A64DFE011982ull;
     const bool hasOnFoot = personalEnabled && nativeExists(onFootNative);
     if (personalEnabled) logLine(hasOnFoot
         ? "[SpotifyPersonal] Native on-foot tuning enabled."
         : "[SpotifyPersonal] On-foot native unavailable. Manual device shortcuts only.");
     spotify_radio::PersonalRadio personal;
-    spotify_radio::PersonalTransport personalTransport;
+    spotify_radio::ReceiverTransport receiverTransport;
     personal_radio_input::Input personalInput;
     auto previousDevice = spotify_radio::FootMode::Off;
     auto previousIntent = spotify_radio::DeviceTransport::Idle;
@@ -534,6 +561,7 @@ void trial() {
         const bool vehicleAudio = gain.left > 0 || gain.right > 0;
         using spotify_radio::FootMode;
         auto device = FootMode::Off;
+        bool headgearMuted = false;
         if (personalEnabled) {
             vehicle_position::Entity ped{};
             if (!seated) ped = vehicle_position::call<vehicle_position::Entity>(vehicle_position::player);
@@ -545,7 +573,10 @@ void trial() {
             input.nativeOnFoot = onFoot;
             input.tunerIdle = index == noStation;
             input.selected = selected;
+            input.otherStation = index < stockCount && !selected;
             input.retuning = retuning;
+            input.headgearReceiverOff = canReadLocalRadioPower && onFoot && !paused && !retuning &&
+                input.tunerIdle && personal.current() == FootMode::Headgear && localRadioOff(base);
             input.paused = paused;
             input.hints = portable_ui::current();
             input.shortcut = personalInput.shortcut(input.eligible && !paused && controlsEnabled);
@@ -553,7 +584,10 @@ void trial() {
                 input.powerButton = personalInput.powerButton(input.now);
             const bool place = personal.step(input);
             device = personal.current();
-            if (device == FootMode::Headgear) {
+            headgearMuted = personal.headgearMuted(input);
+            if (headgearMuted) {
+                gain = {};
+            } else if (device == FootMode::Headgear) {
                 gain = {1, 1};
             } else if (device == FootMode::Portable && ped) {
                 const auto here = vehicle_position::call<vehicle_position::Vector>(vehicle_position::coords, ped.a, ped.b, 1ull).xyz();
@@ -565,7 +599,6 @@ void trial() {
                 receiverOff = false; // The last vehicle cannot mute a personal device.
                 powerSuppressed = false;
             }
-            personalTransport.step(device != FootMode::Off, vehicleAudio, seated);
             const auto portableVolume = personal.portableVolume();
             if (device != previousDevice || portableVolume != previousPortableVolume) {
                 char line[176]{};
@@ -577,6 +610,18 @@ void trial() {
                 previousDevice = device;
                 previousPortableVolume = portableVolume;
             }
+        }
+        if (!paused) {
+            const bool vehicleListening = !headgearMuted &&
+                (vehicleAudio || (seated && selected && sample.spotifyReceiver && !receiverOff));
+            const bool switchedOff = seated && receiverOff && (selected || sample.spotifyReceiver || index == noStation);
+            const bool otherStation = index < stockCount && !selected;
+            const bool stationChanging = retuning || otherStation;
+            // During an inconclusive headset tuner sample retain the receiver,
+            // but keep its game audio muted until our station is confirmed.
+            const bool personalListening = device != FootMode::Off && (!headgearMuted || !stationChanging);
+            receiverTransport.step(vehicleListening || personalListening,
+                !stationChanging && (switchedOff || personal.poweredOff()), GetTickCount64());
         }
         if (powerSuppressed && !lastPowerSuppressed) {
             logLine(seated ? "[RadioSpatial] Stock vehicle radio predicate blocked cabin playback."
@@ -614,19 +659,20 @@ void trial() {
             (vehicle_position::call<uint32_t>(dialogueNative, 0ull) & 0xff) != 0;
         const bool cinematic = audible && canReadCinematic && (call(cinematicNative) & 0xff) != 0;
         const bool gameplay = bridge && InterlockedCompareExchange(&bridge->pauseStatus, 0, 0) == 1;
-        const bool personalActive = device != FootMode::Off;
+        const bool personalActive = device != FootMode::Off && !headgearMuted;
         const bool listening = selected || personalActive;
         const bool watchSelector = controlsEnabled && ((seated && selected) || personalActive) && !receiverOff && bridge &&
             gameplay && selectorUiAvailable;
         metadata_preview::watchSelector.store(watchSelector, std::memory_order_relaxed);
         if (!watchSelector) metadata_preview::selectorLayoutAt.store(0, std::memory_order_relaxed);
-        now = GetTickCount64();
-        const bool selector = watchSelector && (nativeBackendActive
-            ? metadata_native::selectorRecent(now, metadata_preview::selectorLifetimeMs)
-            : metadata_preview::selectorRecent(
-                metadata_preview::selectorLayoutAt.load(std::memory_order_relaxed), now));
+        const bool trackContext = canReadRadioSelector && selected && gameplay && bridge;
+        const auto ownSelectorOpen = [&] {
+            return trackContext && metadata_preview::selectorOwnLabel.load(std::memory_order_relaxed) &&
+                !spatialPaused(*spatial) && pause_signal::selectorOpen(base);
+        };
+        const bool selector = ownSelectorOpen();
         publishSpatial(*spatial, gain, seated || device == FootMode::Headgear, dialogue, cinematic,
-            receiverOff, listening, selector);
+            receiverOff || headgearMuted, listening, selector);
         if (bridge) {
             metadata_preview::diagnosticSelected.store(listening, std::memory_order_relaxed);
             metadata_preview::queueTrackChange(*bridge, ((selected && seated) || personalActive) && !receiverOff);
@@ -634,7 +680,7 @@ void trial() {
             InterlockedExchange(&bridge->active, active ? 1 : 0);
             InterlockedExchange(&bridge->selected, listening ? 1 : 0);
             InterlockedExchange64(&bridge->tick, static_cast<LONG64>(GetTickCount64()));
-            const auto intent = personalTransport.current();
+            const auto intent = receiverTransport.current();
             if (intent != previousIntent) {
                 const auto command = spotify_radio::deviceTransportWord(++deviceSerial, intent);
                 InterlockedExchange(&bridge->deviceTransport, static_cast<LONG>(command));
@@ -652,8 +698,39 @@ void trial() {
             logLine("[RadioTrial] Left spotify_radio.");
         }
         wasSelected = selected;
-        scriptWait(50);
+        // Sample direct input on the game thread. The remaining work keeps its 50 ms cadence.
+        const auto nextUpdate = GetTickCount64() + 50;
+        do {
+            const bool open = ownSelectorOpen();
+            const auto pressed = trackControls.pollTrack(pid, open);
+            if (pressed && call(indexNative) == spotifyIndex && selectedName(spotifyIndex) == spotifyKey && ownSelectorOpen()) {
+                if (folderSource) {
+                    const HANDLE mapping = OpenFileMappingW(FILE_MAP_WRITE, FALSE, folderMapping.c_str());
+                    if (mapping) {
+                        auto* folder = static_cast<folder_radio::Bridge*>(MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0,
+                            sizeof(folder_radio::Bridge)));
+                        if (folder) {
+                            if (folder->magic == folder_radio::kMagic) {
+                                const LONG command = ((pressed & 2) ? folder_radio::kNext : 0) |
+                                    ((pressed & 4) ? folder_radio::kPrev : 0);
+                                InterlockedOr(&folder->cmd, command);
+                            }
+                            UnmapViewOfFile(folder);
+                        }
+                        CloseHandle(mapping);
+                    }
+                } else {
+                    folder_radio::publishDesktopCommand(bridge->commands, pressed);
+                    if (trackReady) SetEvent(trackReady);
+                }
+            }
+            const auto sampledAt = GetTickCount64();
+            if (sampledAt >= nextUpdate) break;
+            const auto remaining = static_cast<DWORD>(nextUpdate - sampledAt);
+            scriptWait(open ? (std::min)(remaining, folder_radio::selectorInputInterval) : remaining);
+        } while (!radioStopping.load() && GetTickCount64() < nextUpdate);
     }
+    if (trackReady) CloseHandle(trackReady);
 }
 }
 

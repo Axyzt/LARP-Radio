@@ -8,7 +8,7 @@ import { prepareWkttLogo } from './tools/prepare-wktt-logo.mjs';
 import { reencodeChunk } from './tools/reencode-chunk.mjs';
 
 const packageRoot = path.dirname(fileURLToPath(import.meta.url));
-import { SetupTransaction, withLock, readJson, digest as hash, exists, check as assert } from './tools/setup-transaction.mjs';
+import { SetupTransaction, assertUnredirectedPaths, withLock, readJson, digest as hash, exists, check as assert } from './tools/setup-transaction.mjs';
 
 const legacyPlugin = 'SpotifyRadioTrial.dll';
 const plugin = 'zSpotifyRadioTrial.dll';
@@ -23,6 +23,13 @@ const stationArtwork = {
     previous: '913340f6b74602446485e6237b02117a074008d1586bc837184d1ed1bfdfc779',
     current: '979f75acce4dc7c46065b3e819d44b44b6041496deb885fdf8ec368a8fe5d512',
 };
+const artworkFiles = Object.freeze({app: 'SpotifyRadio.rgb', ytmdesktop: 'YTMusicRadio.rgb', folder: 'LocalMusicRadio.rgb'});
+const artworkMode = mode => Object.hasOwn(artworkFiles, mode) ? mode : 'app';
+const artworkDeferred = 'The source was saved. The shared game artwork was kept because other runners may use it.';
+const artworkChanged = 'Updated the station artwork and preserved the original backup.';
+const recoveredArtworkDeferred = 'The artwork was kept because the game owner list was recovered and could be incomplete.';
+const soleArtworkOwner = (shared, root) => shared?.owners.length === 1 && key(shared.owners[0]) === key(root);
+
 const resources = [
     ['data.rpf', 'e5af629ef458bb7be55cae3dc890c69613c8028060ac765d54a4ccd73991640c'],
     [stationTexture, 'dc983ed7f6b78d1693fa5757f17c03bafb790e851594fdf4d412579b61d867f6'],
@@ -156,7 +163,11 @@ export function installationLayout(argument) {
         : options.loaders[loader]?.mods ?? path.join(root, 'mods');
     const installedMods = manifest?.modsFolder === undefined ? mods : path.resolve(root, manifest.modsFolder);
     assert(options.allowed.some(folder => key(folder) === key(installedMods)), 'Unsupported mods folder in the installation manifest.');
-    const pending = exists(pendingFile(root)) ? readJson(pendingFile(root)).game : '';
+    const marker = fs.lstatSync(pendingFile(root), {throwIfNoEntry: false});
+    assert(!marker || (marker.isFile() && !marker.isSymbolicLink() && marker.nlink === 1 && marker.size <= 32768),
+        'Unsafe runner recovery marker.');
+    const pending = marker ? readJson(pendingFile(root)).game : '';
+    assert(!marker || (typeof pending === 'string' && path.isAbsolute(pending)), 'Invalid runner recovery marker.');
     const legacyYtm = [...new Set(options.allowed.flatMap(folder => legacyYtmFiles
         .filter(name => exists(path.join(folder, name))).map(name => path.join(folder, name))))];
     return {root, options, mods: installedMods, journal, manifest, loader, available,
@@ -233,6 +244,37 @@ function gameFiles(game, resourceList) {
     }));
 }
 
+export function recoveryPolicy(layout, game, resourceList = resources) {
+    const managed = ['', 'bin'].map(folder => path.join(layout.root, folder, 'SpotifyRadio-install.json'));
+    const inis = layout.options.allowed.map(folder => path.join(folder, config));
+    managed.push(...layout.options.allowed.flatMap(folder =>
+        [legacyPlugin, plugin, visePlugin, config, ...helpers, ...logs].map(name => path.join(folder, name))));
+    const originals = game ? gameFiles(game, resourceList) : [];
+    if (game) managed.push(ownerFile(game), ...originals.map(item => item.file));
+    return {managed, inis, originals};
+}
+
+// A pending marker is a lookup hint. The journal cannot establish the
+// selected game or vouch for its own copy of the game resource hashes.
+export async function authorizeRecoveryGame(layout, game, resourceList = resources) {
+    const registered = layout.manifest?.game;
+    assert(!registered || (typeof registered === 'string' && key(path.resolve(registered)) === key(game)),
+        'The pending recovery does not match the registered game folder.');
+    const targets = gameFiles(game, resourceList);
+    assertUnredirectedPaths([game, layout.journal, pendingFile(layout.root),
+        ...targets.flatMap(item => [item.file, item.backup])]);
+    for (const {file, backup, original, name} of targets) {
+        const backupEntry = fs.lstatSync(backup, {throwIfNoEntry: false});
+        const fileEntry = fs.lstatSync(file, {throwIfNoEntry: false});
+        assert(!backupEntry || backupEntry.isFile(), 'Invalid recovery resource: ' + backup);
+        assert(!fileEntry || fileEntry.isFile(), 'Invalid recovery resource: ' + file);
+        if (backupEntry && await hash(backup) === original) continue;
+        const current = fileEntry && await hash(file);
+        assert(current && (current === original || (registered && current === layout.manifest.patched?.[name])),
+            'Cannot verify the game folder for the pending recovery: ' + game);
+    }
+}
+
 async function verifyPatched(targets, patched, verifyBackups = true) {
     for (const item of targets) {
         if (verifyBackups)
@@ -241,11 +283,44 @@ async function verifyPatched(targets, patched, verifyBackups = true) {
     }
 }
 
+function renderArtwork(backup, stage, mode, payload) {
+    prepareWkttLogo(backup, path.join(payload, 'assets', artworkFiles[mode]), stage);
+}
+
+async function planArtworkChange(transaction, item, patched, mode, patchArtwork) {
+    transaction.file(item.backup);
+    await verifyPatched([item], patched);
+    const stage = transaction.stage(item.file);
+    const previous = patched[item.name];
+    return async () => {
+        await patchArtwork(item.backup, stage, mode);
+        assert(await hash(item.backup) === item.original, 'The original artwork backup changed while preparing setup.');
+        assert(await hash(item.file) === previous, 'Game resource was changed while preparing the station artwork.');
+        const next = await hash(stage);
+        transaction.move(item.file, transaction.hold(item.file), previous);
+        transaction.move(stage, item.file, next);
+        patched[item.name] = next;
+    };
+}
+
+async function verifyRecoveredArtwork(transaction, targets, patched) {
+    // The texture is verified separately by planArtworkChange. Verify the
+    // other managed resource too before applying artwork to a recovered game.
+    const others = targets.filter(item => item.name !== stationTexture);
+    for (const item of others) {
+        transaction.file(item.file);
+        transaction.file(item.backup);
+    }
+    await verifyPatched(others, patched);
+}
+
 function validateOwners(shared) {
     // Old installers reject incomplete ownership records instead of assuming the known list is exhaustive.
     assert(Array.isArray(shared?.owners) && (shared.version === 2 || (shared.version === 1 && shared.owners.length)) &&
         shared.owners.every(owner => typeof owner === 'string' && path.isAbsolute(owner)) &&
-        new Set(shared.owners.map(key)).size === shared.owners.length, 'Invalid shared game manifest.');
+        new Set(shared.owners.map(key)).size === shared.owners.length &&
+        (shared.artworkMode === undefined || Object.hasOwn(artworkFiles, shared.artworkMode)),
+        'Invalid shared game manifest.');
     return shared;
 }
 
@@ -279,9 +354,11 @@ async function verifiedFiles(mods, manifest, names, action) {
 export async function runSetup(action, layout, game, {
     payload = packageRoot, resourceList = resources, beforeCommit = () => requireStopped(layout.root), requestedLoader,
     artwork = stationArtwork,
+    allowRecoveredArtwork = false,
+    patchArtwork = (backup, stage, mode) => renderArtwork(backup, stage, mode, payload),
     patchResource = (item, stage) => item.name === 'data.rpf'
         ? prepareName(item.file, stage)
-        : prepareWkttLogo(item.file, path.join(payload, 'assets', 'SpotifyRadio.rgb'), stage),
+        : patchArtwork(item.file, stage, 'app'),
 } = {}) {
     const {root, mods, journal, manifest} = layout;
     const loader = action === 'uninstall' ? layout.loader : selectLoader(layout, requestedLoader);
@@ -363,8 +440,9 @@ export async function runSetup(action, layout, game, {
             };
         }
         const queue = await stageBinaries(transaction, targetMods, [config, ...helpers, pluginName], payload, hashes, preparations);
+        const appliedMode = artworkMode(shared?.artworkMode);
         const state = {version: 2, loader, game, modsFolder: relativeMods(root, targetMods),
-            mods: hashes, patched, shared: true};
+            mods: hashes, patched, shared: true, artworkMode: appliedMode};
         // Register staging paths before patching either large resource.
         const ownerStage = transaction.stage(sharedFile), runnerStage = transaction.stage(journal);
         await transaction.execute(async () => {
@@ -372,11 +450,12 @@ export async function runSetup(action, layout, game, {
             queue();
             if (shared) transaction.move(sharedFile, transaction.hold(sharedFile), await hash(sharedFile));
             await stageJson(transaction, ownerStage, sharedFile,
-                {version: shared?.version ?? 1, owners: [...(shared?.owners ?? []), root], patched});
+                {version: shared?.version ?? 1, owners: [...(shared?.owners ?? []), root], patched, artworkMode: appliedMode});
             await stageJson(transaction, runnerStage, journal, state);
             for (const prepare of preparations) await prepare();
         }, beforeCommit);
-        return 'Installed Spotify Radio.' + artworkMessage;
+        return 'Installed Spotify Radio.' + artworkMessage +
+            (appliedMode !== 'app' ? '\n' + artworkDeferred : '');
     }
     const owners = shared?.owners ?? [];
     const recoveringOwners = Boolean(game && !owners.some(owner => key(owner) === key(root)));
@@ -407,25 +486,68 @@ export async function runSetup(action, layout, game, {
             const file = path.join(mods, name);
             transaction.move(file, transaction.hold(file), sha);
         }
+        if (migrating) {
+            for (const name of logs) {
+                const file = transaction.file(path.join(mods, name));
+                if (exists(file)) transaction.move(file, transaction.hold(file), await hash(file));
+            }
+        }
         const iniMigration = migrating
             ? await stageMigratedConfig(transaction, mods, targetMods, replaced.mods, preparations, payload) : null;
         const queue = await stageBinaries(transaction, targetMods, [...helpers, pluginName], payload, replaced.mods, preparations);
         queue();
         replaced.patched = {...patchedByRunner};
-        const artworkUpdated = await refreshArtwork(replaced.patched);
+        replaced.artworkMode = artworkMode(shared?.artworkMode ?? manifest.artworkMode);
+        let switchArtwork = null, savedSource = null, sourceIni = null;
+        if (game && soleArtworkOwner(shared, root)) {
+            sourceIni = transaction.file(path.join(mods, config));
+            if (exists(sourceIni)) {
+                try { savedSource = readSourceSettings(sourceIni); } catch { /* Preserve unreadable legacy preferences. */ }
+            }
+            const desired = artworkMode(savedSource?.mode);
+            if (savedSource && desired !== replaced.artworkMode) {
+                if (shared.version === 2 && !allowRecoveredArtwork) {
+                    artworkMessage = '\n' + recoveredArtworkDeferred;
+                } else {
+                    const texture = targets.find(item => item.name === stationTexture);
+                    if (shared.version === 2) await verifyRecoveredArtwork(transaction, targets, shared.patched);
+                    switchArtwork = await planArtworkChange(transaction, texture, replaced.patched, desired, patchArtwork);
+                    replaced.artworkMode = desired;
+                    artworkMessage = '\n' + artworkChanged;
+                }
+            }
+        }
+        const artworkUpdated = !switchArtwork && replaced.artworkMode === 'app' && await refreshArtwork(replaced.patched);
         if (recoveringOwners) {
-            await addJson(sharedFile, {version: 2, owners: [...owners, root], patched: replaced.patched});
+            await addJson(sharedFile, {version: 2, owners: [...owners, root], patched: replaced.patched,
+                artworkMode: replaced.artworkMode});
             replaced.shared = true;
             replaced.version = 2;
         } else if (artworkUpdated) {
-            await addJson(sharedFile, {...shared, patched: replaced.patched});
+            await addJson(sharedFile, {...shared, patched: replaced.patched, artworkMode: replaced.artworkMode});
         }
-        await addJson(journal, replaced);
+        let artworkOwnerStage, artworkRunnerStage;
+        if (switchArtwork) {
+            artworkOwnerStage = transaction.stage(sharedFile);
+            artworkRunnerStage = transaction.stage(journal);
+        } else {
+            await addJson(journal, replaced);
+        }
         await transaction.execute(async () => {
             for (const prepare of preparations) await prepare();
+            if (switchArtwork) {
+                await switchArtwork();
+                transaction.move(sharedFile, transaction.hold(sharedFile), await hash(sharedFile));
+                await stageJson(transaction, artworkOwnerStage, sharedFile,
+                    {...shared, patched: replaced.patched, artworkMode: replaced.artworkMode});
+                transaction.move(journal, transaction.hold(journal), await hash(journal));
+                await stageJson(transaction, artworkRunnerStage, journal, replaced);
+            }
         }, () => {
             beforeCommit();
             iniMigration?.verify();
+            if (switchArtwork) assert(fs.readFileSync(sourceIni).equals(savedSource.original),
+                'SpotifyRadio.ini changed while preparing the station artwork. Try again.');
         });
         const updated = migrating ? 'Changed the mod loader and preserved your settings.' : 'Updated Spotify Radio and preserved your settings.';
         const registration = recoveringOwners
@@ -439,7 +561,8 @@ export async function runSetup(action, layout, game, {
         (!keep.length && targets.some(item => !exists(item.backup)));
     if (keep.length || cannotRestore) {
         if (!recoveringOwners) await verifyPatched(targets, shared.patched, false);
-        await addJson(sharedFile, {version: cannotRestore ? 2 : 1, owners: keep, patched: patchedByRunner});
+        await addJson(sharedFile, {version: cannotRestore ? 2 : 1, owners: keep, patched: patchedByRunner,
+            artworkMode: artworkMode(shared?.artworkMode ?? manifest.artworkMode)});
     } else {
         await verifyPatched(targets, shared.patched);
         for (const item of targets) {
@@ -547,7 +670,12 @@ function existingMusicFolder(folder) {
     }
 }
 
-export async function configureSource(layout, mode, folder, beforeCommit = () => requireStopped(layout.root)) {
+export async function configureSource(layout, mode, folder, beforeCommit = () => requireStopped(layout.root), {
+    resourceList = resources,
+    allowRecoveredArtwork = false,
+    patchArtwork = (backup, stage, source) => renderArtwork(backup, stage, source, packageRoot),
+    reportArtwork = () => {},
+} = {}) {
     assert(!layout.pending, 'Recover the previous setup operation first.');
     assert(layout.manifest, 'Install Spotify Radio first.');
     assert(mode === 'app' || mode === 'folder' || mode === 'ytmdesktop', 'Choose Spotify, local music or YTMDesktop.');
@@ -558,37 +686,83 @@ export async function configureSource(layout, mode, folder, beforeCommit = () =>
     const {original, lines, eol, start, end, source} = settings;
     const selected = mode === 'folder' ? existingMusicFolder(folder ?? settings.folder) : null;
     assert(mode !== 'folder' || selected, 'Choose an existing music folder.');
-    if (folder == null && mode === settings.mode) {
+    let game = layout.manifest.game || null;
+    if (game) {
+        assert(path.isAbsolute(game), 'Invalid registered game folder.');
+        assertUnredirectedPaths([game]);
+        game = fs.realpathSync(game);
+    }
+    let transaction = new SetupTransaction(layout.root, game);
+    const sharedFile = game && transaction.file(ownerFile(game));
+    const shared = sharedFile && exists(sharedFile) ? validateOwners(readJson(sharedFile)) : null;
+    const currentArtwork = artworkMode(shared?.artworkMode ?? layout.manifest.artworkMode);
+    let switchArtwork = null, patched = null, sharedStage, runnerStage;
+    if (mode !== currentArtwork) {
+        const soleOwner = soleArtworkOwner(shared, layout.root);
+        if (soleOwner && (shared.version === 1 || allowRecoveredArtwork)) {
+            const targets = gameFiles(game, resourceList);
+            const target = targets.find(item => item.name === stationTexture);
+            const previous = layout.manifest.patched?.[stationTexture];
+            const onDisk = shared.patched?.[stationTexture];
+            assert(previous === onDisk || (previous === stationArtwork.previous && onDisk === stationArtwork.current),
+                'The game and runner manifests record different resource hashes.');
+            assert(shared.patched?.['data.rpf'] === layout.manifest.patched?.['data.rpf'],
+                'The game and runner manifests record different resource hashes.');
+            patched = {...shared.patched};
+            if (shared.version === 2) await verifyRecoveredArtwork(transaction, targets, patched);
+            switchArtwork = await planArtworkChange(transaction, target, patched, mode, patchArtwork);
+            sharedStage = transaction.stage(sharedFile);
+            runnerStage = transaction.stage(layout.journal);
+        } else {
+            reportArtwork(soleOwner ? recoveredArtworkDeferred : artworkDeferred);
+        }
+    }
+    const changeIni = folder != null || mode !== settings.mode;
+    if (!switchArtwork && !changeIni) {
         beforeCommit();
         return selected;
     }
 
-    if (folder != null) {
+    if (changeIni && folder != null) {
         const body = source.filter(line => !/^\s*(Mode|Folder)\s*=/i.test(line));
         if (start < 0) lines.push('[Source]', 'Mode=folder', 'Folder=' + selected);
         else lines.splice(start + 1, end - start - 1, 'Mode=folder', 'Folder=' + selected, ...body);
-    } else {
+    } else if (changeIni) {
         const modeLine = source.findIndex(line => /^\s*Mode\s*=/i.test(line));
         if (start < 0) lines.push('[Source]', 'Mode=' + mode);
         else if (modeLine < 0) lines.splice(start + 1, 0, 'Mode=' + mode);
         else lines[start + 1 + modeLine] = source[modeLine].replace(/^(\s*Mode\s*=\s*).*$/i, '$1' + mode);
     }
-    const transaction = new SetupTransaction(layout.root, null);
-    const stage = transaction.stage(ini);
-    // Win32 profile reads require the UTF-16LE BOM for arbitrary Windows paths.
-    const updated = Buffer.from('\uFEFF' + lines.join(eol), 'utf16le');
-    transaction.move(ini, transaction.hold(ini), hashText(original));
-    transaction.move(stage, ini, hashText(updated));
-    await transaction.execute(() => fs.writeFileSync(stage, updated, {flag: 'wx'}), () => {
+    if (!switchArtwork && game) transaction = new SetupTransaction(layout.root, null);
+    const safeIni = transaction.file(ini);
+    let stage, updated;
+    if (changeIni) {
+        stage = transaction.stage(safeIni);
+        // Win32 profile reads require the UTF-16LE BOM for arbitrary Windows paths.
+        updated = Buffer.from('\uFEFF' + lines.join(eol), 'utf16le');
+        transaction.move(safeIni, transaction.hold(safeIni), hashText(original));
+        transaction.move(stage, safeIni, hashText(updated));
+    }
+    await transaction.execute(async () => {
+        if (stage) fs.writeFileSync(stage, updated, {flag: 'wx'});
+        if (switchArtwork) {
+            await switchArtwork();
+            transaction.move(sharedFile, transaction.hold(sharedFile), await hash(sharedFile));
+            await stageJson(transaction, sharedStage, sharedFile, {...shared, patched, artworkMode: mode});
+            transaction.move(layout.journal, transaction.hold(layout.journal), await hash(layout.journal));
+            await stageJson(transaction, runnerStage, layout.journal, {...layout.manifest, patched, artworkMode: mode});
+        }
+    }, () => {
         beforeCommit();
         assert(fs.readFileSync(ini).equals(original), 'SpotifyRadio.ini changed while saving. Try again.');
     });
+    if (switchArtwork) reportArtwork(artworkChanged);
     return selected;
 }
 
-export async function configureMusicFolder(layout, folder, beforeCommit) {
+export async function configureMusicFolder(layout, folder, beforeCommit, options) {
     assert(folder, 'Choose an existing music folder.');
-    return configureSource(layout, 'folder', folder, beforeCommit);
+    return configureSource(layout, 'folder', folder, beforeCommit, options);
 }
 
 export async function configureYtmPreferences(layout, autoplay, popups, beforeCommit = () => requireStopped(layout.root), masterVolume = null) {
@@ -639,7 +813,9 @@ export async function configureYtmOptions(layout, input, beforeCommit) {
 
 async function main() {
     const args = process.argv.slice(2);
-    const [action, argument = '.', gameArg] = args.filter(arg => !arg.startsWith('--loader='));
+    const consent = '--allow-recovered-artwork';
+    const allowRecoveredArtwork = args.includes(consent);
+    const [action, argument = '.', gameArg] = args.filter(arg => !arg.startsWith('--loader=') && arg !== consent);
     const requestedLoader = args.find(arg => arg.startsWith('--loader='))?.slice('--loader='.length);
         assert(['install', 'update', 'uninstall', 'status', 'recover', 'audio', 'verify-audio', 'scan-audio', 'diagnose', 'folder', 'source', 'ytm-options'].includes(action),
         'Usage: node Install.mjs install|update|uninstall|recover|status|audio|folder|source <runner folder> [folder or source mode] [--loader=auto|vicehook|vise]');
@@ -667,10 +843,22 @@ async function main() {
                 }
             } catch { sourceMode = null; }
         }
+        let artworkOwnershipIncomplete = false;
+        if (manifest?.game && path.isAbsolute(manifest.game)) {
+            const file = ownerFile(manifest.game);
+            try {
+                assertUnredirectedPaths([file]);
+                if (exists(file)) {
+                    const shared = validateOwners(readJson(file));
+                    artworkOwnershipIncomplete = shared.version === 2 && soleArtworkOwner(shared, root);
+                }
+            } catch { /* The mutation commands verify ownership under the game lock. */ }
+        }
         console.log(JSON.stringify({root, mods, loader, viceHook, vise, installed: Boolean(manifest), legacyYtm: layout.legacyYtm,
             loaders: layout.options.loaders, installedLoaderAvailable: Boolean(manifest && loaderAvailableAt(layout, loader, mods)),
             game: pending || manifest?.game || readGamePath(root),
             sourceMode, musicFolder, ytmAutoplay, ytmPopups, ytmMasterVolume,
+            artworkMode: artworkMode(manifest?.artworkMode), artworkOwnershipIncomplete,
             pending: Boolean(pending || exists(path.join(root, 'SpotifyRadio-transaction.json')))}));
         return;
     }
@@ -686,6 +874,7 @@ async function main() {
         assert(probe.status === 0, probe.error?.message ?? 'Could not inspect Windows audio.');
         return;
     }
+    assertUnredirectedPaths([path.resolve(argument)]);
     requireStopped(root);
     console.log('@stage:checks');
     const reportRecoveredIniBackup = plan => {
@@ -693,23 +882,17 @@ async function main() {
             if (/^SpotifyRadio\.ini\.backup-[0-9a-f-]{36}\.bak$/.test(path.basename(to))) console.log(iniBackupPrefix + to);
     };
     await withLock(root, async () => {
-        if (await SetupTransaction.recover(root, null, reportRecoveredIniBackup)) console.log('Recovered the previous runner transaction.');
+        if (await SetupTransaction.recover(root, null, recoveryPolicy(layout, null), reportRecoveredIniBackup))
+            console.log('Recovered the previous runner transaction.');
         const current = installationLayout(root);
-        if (action === 'folder') {
-            console.log(await configureMusicFolder(current, gameArg));
-            return;
-        }
-        if (action === 'source') {
-            const selected = await configureSource(current, gameArg);
-            console.log(selected ?? 'Spotify desktop selected.');
-            return;
-        }
+        const sourceChange = action === 'folder' || action === 'source';
         if (action === 'ytm-options') {
             await configureYtmOptions(current, gameArg);
             console.log('YTMDesktop preferences saved.');
             return;
         }
-        const target = current.pending || current.manifest?.game || gameArg || readGamePath(root);
+        const target = current.pending || current.manifest?.game ||
+            (!sourceChange && (gameArg || readGamePath(root)));
         if (action === 'audio' || action === 'verify-audio') {
             assert(!current.pending, 'Recover the previous setup operation first.');
             assert(current.manifest, 'Install Spotify Radio first.');
@@ -741,18 +924,36 @@ async function main() {
             }
             return;
         }
+        if (target) assertUnredirectedPaths([path.resolve(target)]);
         const game = target && exists(target) ? fs.realpathSync(target) : null;
         assert(game || action === 'update' || action === 'recover', 'Select a valid game resources folder.');
         assert(!current.pending || game, 'The game folder for the interrupted transaction is unavailable.');
+        const gameJournal = game && new SetupTransaction(root, game).journal;
+        const hasGameRecovery = () => game && (current.pending || fs.lstatSync(gameJournal, {throwIfNoEntry: false}));
+        const prechecked = Boolean(hasGameRecovery());
+        if (prechecked) await authorizeRecoveryGame(current, game);
         const operation = async () => {
-            if (game && await SetupTransaction.recover(root, game, reportRecoveredIniBackup)) {
+            if (!prechecked && hasGameRecovery()) await authorizeRecoveryGame(current, game);
+            if (game && await SetupTransaction.recover(root, game, recoveryPolicy(current, game), reportRecoveredIniBackup)) {
                 console.log('Recovered the previous game transaction. Refresh the installation status.');
                 return;
             }
             if (current.pending && exists(pendingFile(root))) fs.unlinkSync(pendingFile(root));
             if (action === 'recover') return;
+            if (sourceChange) {
+                const layout = installationLayout(root);
+                const artwork = [];
+                const options = {allowRecoveredArtwork, reportArtwork: message => artwork.push(message)};
+                const selected = action === 'folder'
+                    ? await configureMusicFolder(layout, gameArg, undefined, options)
+                    : await configureSource(layout, gameArg, undefined, undefined, options);
+                if (selected) console.log(selected);
+                else console.log(gameArg === 'ytmdesktop' ? 'YTMDesktop selected.' : 'Spotify desktop selected.');
+                for (const message of artwork) console.log(message);
+                return;
+            }
             console.log('@stage:' + (action === 'uninstall' ? 'restore' : 'files'));
-            console.log(await runSetup(action, installationLayout(root), game, {requestedLoader}));
+            console.log(await runSetup(action, installationLayout(root), game, {requestedLoader, allowRecoveredArtwork}));
         };
         if (game && key(root) !== key(game)) await withLock(game, operation);
         else await operation();

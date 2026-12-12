@@ -27,7 +27,9 @@ int wmain(int argc, wchar_t** argv) {
     assert(argc == 3);
     folder_radio::ControlInput input(argv[1]);
     assert(input.isEnabled());
-    auto poll = [&](bool open, bool selected = true) { return input.poll(1, selected, open); };
+    auto poll = [&](bool open, bool selected = true) {
+        return input.pollLegacy(1, selected) | input.pollTrack(1, open && selected);
+    };
     assert(poll(false) == 0);
     for (const auto key : {'J', 'L'}) {
         const unsigned expected = key == 'J' ? 4 : 2;
@@ -61,6 +63,11 @@ int wmain(int argc, wchar_t** argv) {
         assert(poll(true) == 0); // still held when focus returns
         buttons = 0;
         assert(poll(true) == 0);
+        buttons = button;
+        assert(poll(false) == 0); // fresh press after closing the selector
+        assert(poll(true) == 0); // still held when reopened
+        buttons = 0;
+        assert(poll(true) == 0);
     }
     connectedSlot = 0;
 
@@ -77,25 +84,34 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     folder_radio::ControlInput custom(argv[2]);
-    assert(custom.poll(1, true, true) == 0);
+    auto customPoll = [&](bool open) { return custom.pollLegacy(1, true) | custom.pollTrack(1, open); };
+    assert(customPoll(true) == 0);
     keys['L'] = static_cast<SHORT>(0x8000);
     buttons = XINPUT_GAMEPAD_B;
-    assert(custom.poll(1, true, true) == 0); // replaced by G and Y
+    assert(customPoll(true) == 0); // replaced by G and Y
     keys.fill(0);
     buttons = XINPUT_GAMEPAD_X;
     keys['J'] = static_cast<SHORT>(0x8000);
-    assert(custom.poll(1, true, true) == 0); // both previous bindings disabled
+    assert(customPoll(true) == 0); // both previous bindings disabled
     keys.fill(0);
     keys['G'] = static_cast<SHORT>(0x8000);
-    assert(custom.poll(1, true, true) == 2);
+    assert(customPoll(true) == 2);
     keys.fill(0);
     buttons = 0;
-    assert(custom.poll(1, true, true) == 0);
+    assert(customPoll(true) == 0);
     buttons = XINPUT_GAMEPAD_Y;
-    assert(custom.poll(1, true, true) == 2);
+    assert(customPoll(true) == 2);
     buttons = XINPUT_GAMEPAD_A;
-    assert(custom.poll(1, true, false) == 0);
+    assert(customPoll(false) == 0);
     buttons = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_A;
-    assert(custom.poll(1, true, false) == 1); // configured play/pause still uses its modifier
+    assert(customPoll(false) == 1); // configured play/pause still uses its modifier
+
+    volatile LONG word = 0;
+    folder_radio::publishDesktopCommand(word, 2);
+    assert(word == (1 << 7 | 2));
+    folder_radio::publishDesktopCommand(word, 1);
+    assert(word == (2 << 7 | 1));
+    folder_radio::publishDesktopCommand(word, 4);
+    assert(word == (3 << 7 | 4));
     std::puts("Input PASS: direct J/L and X/B, custom/disabled bindings, holds, focus, station, selector and legacy playback controls.");
 }

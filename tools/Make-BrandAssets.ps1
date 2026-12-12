@@ -1,4 +1,7 @@
-param([Parameter(Mandatory=$true)][string]$Artwork)
+param(
+    [Parameter(Mandatory=$true)][string]$Artwork,
+    [ValidateSet('SpotifyRadio','YTMusicRadio','LocalMusicRadio')][string]$Name = 'SpotifyRadio'
+)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $assets = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../assets')).Path
@@ -35,7 +38,7 @@ try {
     $side = $original.Width
     $whole = [Drawing.Rectangle]::new(0, 0, $side, $side)
     $art = Render-Tile $whole 512 ([Drawing.Imaging.PixelFormat]::Format24bppRgb)
-    try { [IO.File]::WriteAllBytes((Join-Path $assets 'SpotifyRadio.png'), (Save-PngBytes $art)) }
+    try { [IO.File]::WriteAllBytes((Join-Path $assets "$Name.png"), (Save-PngBytes $art)) }
     finally { $art.Dispose() }
 
     $tile = Render-Tile $whole 256 ([Drawing.Imaging.PixelFormat]::Format24bppRgb)
@@ -55,8 +58,10 @@ try {
                 }
             }
         } finally { $tile.UnlockBits($bits) }
-        [IO.File]::WriteAllBytes((Join-Path $assets 'SpotifyRadio.rgb'), $rgb)
+        [IO.File]::WriteAllBytes((Join-Path $assets "$Name.rgb"), $rgb)
     } finally { $tile.Dispose() }
+
+    if ($Name -ne 'SpotifyRadio') { return }
 
     # At the smallest sizes only the central sign is readable. Crop that
     # portion of the supplied artwork and use the full square at larger sizes.

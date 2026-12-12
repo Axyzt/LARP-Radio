@@ -22,6 +22,26 @@ inline bool supported(uintptr_t base) {
            matches(base + 0x119a7b6, pauseCall);
 }
 
+// The radio UI itself queries app 0x2c790e9c through this read-only wrapper.
+constexpr uintptr_t radioSelectorQuery = 0x12ac20;
+
+inline bool selectorSupported(uintptr_t base) {
+    constexpr uint8_t query[]{0x48,0x8b,0x05,0xb1,0xff,0x86,0x09,0x0f,0xb7,0x50,0x28,0x41,0xb8,0x9c,0x0e,0x79,0x2c,
+        0x48,0x8b,0x48,0x20,0xe9,0x76,0xdb,0xfb,0xff};
+    constexpr uint8_t lookup[]{0x56,0x66,0x85,0xd2,0x74,0x57,0x0f,0xb7,0xd2};
+    constexpr uint8_t activeState[]{0x80,0xf9,0x02,0x0f,0x94,0xc0,0xc3};
+    return matches(base + radioSelectorQuery, query) && matches(base + 0xe87b0, lookup) &&
+        matches(base + 0x5229600, activeState);
+}
+
+inline bool selectorOpen(uintptr_t base) {
+    uintptr_t manager = 0, entries = 0;
+    uint16_t count = 0;
+    if (!read(base + appManager, manager) || !manager ||
+        !read(manager + 0x20, entries) || !entries || !read(manager + 0x28, count) || !count || count > 1024) return false;
+    return reinterpret_cast<bool (*)()>(base + radioSelectorQuery)();
+}
+
 // 0 means unavailable, 1 means gameplay, and 2 means map or pause.
 inline LONG appStatus(uintptr_t base, uintptr_t table, uint16_t count, uint32_t key) {
     size_t first = 0, end = count;

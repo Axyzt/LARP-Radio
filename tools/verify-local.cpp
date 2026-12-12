@@ -275,11 +275,30 @@ static void verifyFolderOutput(const std::wstring& root) {
     assert(pos() == devicePaused);
     signalDevice(2, spotify_radio::DeviceTransport::Listening);
     assert(until([&] { cabin(); return bridge->status == 3 && pos() > devicePaused; }));
+
+    InterlockedExchange(&bridge->cmd, kPause);
+    assert(until([&] { cabin(); return bridge->status == 2; }));
+    const auto manuallyPaused = pos();
+    signalDevice(3, spotify_radio::DeviceTransport::Idle);
+    for (unsigned i = 0; i < 15; ++i) { cabin(); Sleep(10); }
+    signalDevice(4, spotify_radio::DeviceTransport::Listening);
+    for (unsigned i = 0; i < 15; ++i) { cabin(); Sleep(10); }
+    assert(bridge->status == 2 && pos() == manuallyPaused);
+    InterlockedExchange(&bridge->cmd, kPlay);
+    assert(until([&] { cabin(); return bridge->status == 3 && pos() > manuallyPaused; }));
+    const auto nextPositionSample = [&] {
+        const auto previous = InterlockedCompareExchange64(&bridge->stamp, 0, 0);
+        assert(until([&] {
+            cabin();
+            return InterlockedCompareExchange64(&bridge->stamp, 0, 0) > previous;
+        }));
+    };
     setSpatialPause(spatial, 2);
-    for (unsigned i = 0; i < 8; ++i) { cabin(); Sleep(10); }
+    nextPositionSample();
+    nextPositionSample(); // The control and render workers have both observed the pause.
     const auto gamePaused = pos();
     setSpatialPause(spatial, 0); // A transient unavailable sample must not unmute the voice.
-    for (unsigned i = 0; i < 16; ++i) { cabin(); Sleep(10); }
+    nextPositionSample();
     assert(spatialPaused(spatial) && pos() == gamePaused);
     setSpatialPause(spatial, 1);
     assert(until([&] { cabin(); return !spatialPaused(spatial) && pos() > gamePaused; }));

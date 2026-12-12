@@ -2,9 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { deflateSync, inflateSync } from 'node:zlib';
+import { prepareWkttLogo } from './prepare-wktt-logo.mjs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { configureMusicFolder, configureSource, configureYtmPreferences, configureYtmOptions, installationLayout, runSetup } from '../Install.mjs';
+import { authorizeRecoveryGame, configureMusicFolder, configureSource, configureYtmPreferences, configureYtmOptions,
+    installationLayout, recoveryPolicy, runSetup } from '../Install.mjs';
 import { digest, SetupTransaction, withLock } from './setup-transaction.mjs';
 
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -49,6 +52,7 @@ async function settings(fixture) {
                 '.spotify-radio-original' : '')))])),
         beforeCommit() {},
         patchResource(item, stage) { fs.writeFileSync(stage, 'patched: ' + item.name, {flag: 'wx'}); },
+        patchArtwork(backup, stage, mode) { fs.writeFileSync(stage, 'artwork: ' + mode, {flag: 'wx'}); },
     };
 }
 
@@ -257,7 +261,10 @@ async function selectionAndMigration(fixture) {
     const migrate = async (loader, target, previous, installed, retired, conflictingIni) => {
         const incoming = path.join(target, 'SpotifyRadio.ini');
         fs.writeFileSync(incoming, conflictingIni);
+        const retiredLogs = ['SpotifyRadioDesktop.log','SpotifySpatialAudio.log'].map(name => path.join(previous,name));
+        for (const file of retiredLogs) fs.writeFileSync(file, 'Spotify Radio fixture');
         const report = await runSetup('update', installationLayout(root), fixture.game, {...options, requestedLoader: loader});
+        for (const file of retiredLogs) assert(!fs.existsSync(file), file);
         if (conflictingIni.equals(localIni)) assert(!report.includes('Destination INI backup: '));
         else {
             const line = report.split('\n').find(line => line.startsWith('Destination INI backup: '));
@@ -290,6 +297,262 @@ async function selectionAndMigration(fixture) {
     for (const [backup, expected] of backups) assert.deepEqual(fs.readFileSync(backup), expected);
     for (const [index, file] of locals.slice(0, 4).entries()) assert.equal(await digest(file), prior[index]);
     await runSetup('uninstall', installationLayout(fixture.vise), fixture.game, options);
+}
+
+async function sourceArtwork(fixture) {
+    const texture = path.join(fixture.game, resourceNames[1]);
+    const stock = Buffer.alloc(0xc000, 0x73);
+    const compressed = deflateSync(stock);
+    const pad = (256 - compressed.length % 256) % 256;
+    const first = 256, tileOffset = 169357312;
+    const firstPage = Math.floor((tileOffset - 0x1000) / 0x4000);
+    const inside = tileOffset - 0x1000 - firstPage * 0x4000;
+    const prefix = Buffer.alloc(first);
+    prefix.write('RDS5');
+    prefix.writeUInt32LE(3, 4);
+    prefix.writeUInt32LE(0x20000001, 24);
+    prefix.writeUInt32LE(firstPage | (pad << 20), 28);
+    prefix.writeUInt32LE(1 + (compressed.length + pad) / 256, 32);
+    prefix.writeUInt32LE(firstPage + 3, 36);
+    const trailer = Buffer.from('resource outside the texture chunk');
+    fs.writeFileSync(texture, Buffer.concat([prefix, compressed, Buffer.alloc(pad), trailer]));
+    const original = await digest(texture);
+    const opts = await settings(fixture);
+    const names = {app:'SpotifyRadio.rgb',ytmdesktop:'YTMusicRadio.rgb',folder:'LocalMusicRadio.rgb'};
+    opts.patchArtwork = (from, stage, mode) => prepareWkttLogo(from, path.join(project, 'assets', names[mode]), stage);
+    const syntheticPatch = opts.patchResource;
+    opts.patchResource = (item, stage) => item.name === resourceNames[1]
+        ? opts.patchArtwork(item.file, stage, 'app')
+        : syntheticPatch(item, stage);
+    const firstRunner = () => installationLayout(fixture.vice);
+    const secondRunner = () => installationLayout(fixture.vise);
+    const ownerFile = path.join(fixture.game, 'SpotifyRadio-game.json');
+    const backup = texture + '.spotify-radio-original';
+    const ini = () => path.join(firstRunner().mods, 'SpotifyRadio.ini');
+    const music = path.join(fixture.root, 'Música');
+    fs.mkdirSync(music);
+    fs.writeFileSync(path.join(fixture.payload, 'mods', 'SpotifyRadio.ini'),
+        '[Source]\r\nMode=app\r\n[Spatial]\r\nMaxDistance=35\r\n');
+    const reports = [];
+    const change = (mode, folder) => configureSource(firstRunner(), mode, folder, () => {},
+        {...opts, reportArtwork: text => reports.push(text)});
+    const check = async mode => {
+        const bytes = fs.readFileSync(texture);
+        const end = (bytes.readUInt32LE(32) & 0x03ffffff) * 256;
+        const chunk = inflateSync(bytes.subarray(first, end - (bytes.readUInt32LE(28) >>> 20)));
+        assert.deepEqual(chunk.subarray(0, inside), stock.subarray(0, inside));
+        assert.deepEqual(chunk.subarray(inside + 32768), stock.subarray(inside + 32768));
+        assert.deepEqual(bytes.subarray(end), trailer);
+        const checksum = await digest(texture);
+        const shared = JSON.parse(fs.readFileSync(ownerFile, 'utf8'));
+        assert.equal(checksum, shared.patched[resourceNames[1]]);
+        assert.equal(checksum, firstRunner().manifest.patched[resourceNames[1]]);
+        assert.equal(shared.artworkMode, mode);
+        assert.equal(firstRunner().manifest.artworkMode, mode);
+        assert.equal(await digest(backup), original);
+        return checksum;
+    };
+    await runSetup('install', firstRunner(), fixture.game, opts);
+    const spotify = await check('app');
+    await change('ytmdesktop');
+    const youtube = await check('ytmdesktop');
+    await change('folder', music);
+    const local = await check('folder');
+    assert.equal(new Set([spotify, youtube, local]).size, 3);
+    const priorIni = fs.readFileSync(ini());
+    await runSetup('update', firstRunner(), fixture.game, opts);
+    assert.deepEqual(fs.readFileSync(ini()), priorIni);
+    assert.equal(await check('folder'), local);
+
+    const installed = fs.readFileSync(texture);
+    fs.appendFileSync(texture, 'foreign edit');
+    await assert.rejects(change('app'), /changed after installation/);
+    assert.deepEqual(fs.readFileSync(ini()), priorIni);
+    fs.writeFileSync(texture, installed);
+    const originalBackup = fs.readFileSync(backup);
+    fs.appendFileSync(backup, 'changed backup');
+    await assert.rejects(change('app'), /Original backup is missing or has changed/);
+    assert.deepEqual(fs.readFileSync(ini()), priorIni);
+    fs.writeFileSync(backup, originalBackup);
+
+    // A recovered manifest has one known owner, but might be incomplete.
+    const ownerReceipt = () => JSON.parse(fs.readFileSync(ownerFile, 'utf8'));
+    fs.writeFileSync(ownerFile, JSON.stringify({...ownerReceipt(), version: 2}));
+    const source = () => fs.readFileSync(ini(), 'utf16le');
+    const optIn = {...opts, allowRecoveredArtwork: true};
+    await change('ytmdesktop');
+    assert.match(source(), /Mode=ytmdesktop/);
+    assert.match(reports.at(-1), /game owner list was recovered/);
+    assert.equal(await check('folder'), local);
+    const status = spawnSync(process.execPath, ['Install.mjs', 'status', fixture.vice], {encoding: 'utf8'});
+    assert.equal(status.status, 0, status.stderr);
+    assert.equal(JSON.parse(status.stdout).artworkOwnershipIncomplete, true);
+    const deferredUpdate = await runSetup('update', firstRunner(), fixture.game, opts);
+    assert.match(deferredUpdate, /game owner list was recovered/);
+    assert.equal(await check('folder'), local);
+    const dataBackup = path.join(fixture.game, 'data.rpf.spotify-radio-original');
+    const originalData = fs.readFileSync(dataBackup);
+    fs.appendFileSync(dataBackup, 'damaged backup');
+    await assert.rejects(runSetup('update', firstRunner(), fixture.game, optIn), /Original backup is missing or has changed/);
+    assert.equal(await check('folder'), local);
+    fs.writeFileSync(dataBackup, originalData);
+
+    const ytmIni = fs.readFileSync(ini());
+    const update = await runSetup('update', firstRunner(), fixture.game, optIn);
+    assert.match(update, /Updated the station artwork/);
+    assert.equal(await check('ytmdesktop'), youtube);
+    assert.equal(ownerReceipt().version, 2);
+    assert.deepEqual(fs.readFileSync(ini()), ytmIni);
+
+    // The logo can also be repaired by selecting the already-configured source.
+    await change('folder', music);
+    assert.equal(await check('ytmdesktop'), youtube);
+    const localIni = fs.readFileSync(ini()), iniTime = fs.statSync(ini()).mtimeMs;
+    await configureSource(firstRunner(), 'folder', undefined, () => {}, optIn);
+    assert.equal(await check('folder'), local);
+    assert.equal(ownerReceipt().version, 2);
+    assert.deepEqual(fs.readFileSync(ini()), localIni);
+    assert.equal(fs.statSync(ini()).mtimeMs, iniTime);
+
+    await runSetup('install', secondRunner(), fixture.game, opts);
+    await configureSource(firstRunner(), 'ytmdesktop', undefined, () => {},
+        {...optIn, reportArtwork: text => reports.push(text)});
+    assert.match(reports.at(-1), /shared game artwork was kept/);
+    assert.match(fs.readFileSync(ini(), 'utf16le'), /Mode=ytmdesktop/);
+    assert.equal(await check('folder'), local);
+    await runSetup('uninstall', secondRunner(), fixture.game, opts);
+    assert.equal(ownerReceipt().version, 2);
+    await runSetup('update', firstRunner(), fixture.game, optIn);
+    assert.equal(await check('ytmdesktop'), youtube);
+    // Restore the verified-owner fixture for the final interrupted-recovery and restoration cases.
+    fs.writeFileSync(ownerFile, JSON.stringify({...ownerReceipt(), version: 1}));
+
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+        const result = rename(from, to);
+        if (from === texture) throw new Error('Artwork installation interrupted');
+        return result;
+    };
+    try {
+        await assert.rejects(change('app'), /Artwork installation interrupted/);
+    } finally { fs.renameSync = rename; }
+    const interrupted = firstRunner();
+    await authorizeRecoveryGame(interrupted, fixture.game, opts.resourceList);
+    assert.equal(await SetupTransaction.recover(interrupted.root, fixture.game,
+        recoveryPolicy(interrupted, fixture.game, opts.resourceList)), true);
+    assert.equal(await check('app'), spotify);
+    assert.match(fs.readFileSync(ini(), 'utf16le'), /Folder=.*Música|Folder=.*M.sica/);
+    await runSetup('uninstall', firstRunner(), fixture.game, opts);
+    assert.equal(await digest(texture), original);
+    assert(!fs.existsSync(backup));
+    console.log('Source artwork passed: three textures, recovered ownership and consent, shared protection, foreign edits, update, interrupted recovery and exact restoration.');
+}
+
+async function recoverySecurity(fixture) {
+    const layout = installationLayout(fixture.vice);
+    const transaction = new SetupTransaction(layout.root, null);
+    const config = path.join(layout.mods, 'SpotifyRadio.ini');
+    const stage = transaction.stage(config);
+    fs.writeFileSync(stage, 'staged preference');
+    transaction.move(stage, config, await digest(stage));
+    transaction.plan.ready = true;
+    const original = structuredClone(transaction.plan);
+    const policy = recoveryPolicy(layout, null);
+    async function rejected(edit, expectedMessage) {
+        const altered = structuredClone(original);
+        edit(altered);
+        fs.writeFileSync(transaction.journal, JSON.stringify(altered));
+        await assert.rejects(SetupTransaction.recover(layout.root, null, policy), expectedMessage);
+        assert(!fs.existsSync(config), 'Rejected plan applied a move before validation finished.');
+        assert.equal(fs.readFileSync(stage, 'utf8'), 'staged preference');
+        assert(fs.existsSync(transaction.journal), 'A rejected journal must be kept for inspection.');
+    }
+    const unrelated = path.join(fixture.vise, 'separate-fixture.txt');
+    fs.writeFileSync(unrelated, 'independent data');
+    await rejected(plan => { plan.runner = fixture.vise; }, /another runner/);
+    assert(!fs.existsSync(path.join(fixture.vise, 'SpotifyRadio-setup-lock.sqlite')));
+    const sentinel = path.join(layout.mods, 'unmanaged.txt');
+    fs.writeFileSync(sentinel, 'independent data');
+    await rejected(plan => {
+        const to = sentinel + '.spotify-radio-old-' + plan.id;
+        plan.trash.push(to);
+        plan.moves.push({from: sentinel, to, hash: original.moves[0].hash});
+    }, /Unauthorized transaction cleanup/);
+    await rejected(plan => { plan.moves[0].to = unrelated; }, /Unauthorized transaction move/);
+    await rejected(plan => { plan.moves[0].to = path.join(layout.mods, 'SpotifySpatialAudio.exe'); },
+        /Unauthorized transaction move/);
+    await rejected(plan => { plan.moves[0].to += ':unexpected'; }, /Invalid transaction path/);
+    await rejected(plan => { plan.moves[0].to = layout.mods + path.sep + '..' + path.sep + 'SpotifyRadio.ini'; },
+        /Invalid transaction path/);
+    await rejected(plan => { plan.trash.push(config + '.spotify-radio-old-' + plan.id); }, /Unpaired transaction cleanup/);
+    await rejected(plan => { plan.moves.push({...plan.moves[0]}); }, /Duplicate transaction destination/);
+    assert.equal(fs.readFileSync(unrelated, 'utf8'), 'independent data');
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), 'independent data');
+
+    const gameTx = new SetupTransaction(layout.root, fixture.game);
+    const options = await settings(fixture);
+    const resource = path.join(fixture.game, options.resourceList[0][0]);
+    gameTx.plan.ready = true;
+    gameTx.move(resource, resource + '.spotify-radio-original', await digest(unrelated));
+    gameTx.save();
+    await assert.rejects(SetupTransaction.recover(layout.root, fixture.game,
+        recoveryPolicy(layout, fixture.game, options.resourceList)), /Unauthorized transaction move/);
+    assert.equal(await digest(resource), options.resourceList[0][1]);
+    fs.unlinkSync(gameTx.journal);
+
+    const unverified = path.join(fixture.root, 'unverified-game');
+    fs.mkdirSync(path.join(unverified, 'data/ttdb/ui'), {recursive: true});
+    for (const name of resourceNames) fs.writeFileSync(path.join(unverified, name), 'unrelated game resource');
+    // Reuse the journal-free selected layout. Path provenance must be checked
+    // even when a forged marker points to a folder with matching filenames.
+    const pending = path.join(layout.root, 'SpotifyRadio-pending-game.json');
+    fs.writeFileSync(pending, JSON.stringify({game: unverified}));
+    await assert.rejects(authorizeRecoveryGame(installationLayout(layout.root), unverified, options.resourceList),
+        /Cannot verify the game folder/);
+    assert(!fs.existsSync(path.join(unverified, 'SpotifyRadio-setup-lock.sqlite')));
+    fs.unlinkSync(pending);
+
+    fs.writeFileSync(transaction.journal, JSON.stringify(original));
+    const preserved = path.join(layout.root, 'preserved-fixture');
+    fs.renameSync(layout.mods, preserved);
+    const redirect = path.join(fixture.vise, 'redirect-target');
+    fs.mkdirSync(redirect);
+    try {
+        fs.symlinkSync(redirect, layout.mods, process.platform === 'win32' ? 'junction' : 'dir');
+        await assert.rejects(SetupTransaction.recover(layout.root, null, policy), /Redirected transaction path/);
+        assert.deepEqual(fs.readdirSync(redirect), []);
+    } finally {
+        if (fs.lstatSync(layout.mods, {throwIfNoEntry: false})?.isSymbolicLink()) {
+            if (process.platform === 'win32') fs.rmdirSync(layout.mods);
+            else fs.unlinkSync(layout.mods);
+        }
+        fs.renameSync(preserved, layout.mods);
+    }
+    const journalLinkTest = transaction.journal + '.writing';
+    try {
+        fs.symlinkSync(path.join(redirect, 'missing-fixture'), journalLinkTest, 'file');
+    } catch (error) {
+        if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes(error.code)) throw error;
+        // NTFS may restrict actual file symlinks even though it allows junctions.
+        // Exercise the same leaf check with a synthetic lstat in that case.
+        const lstat = fs.lstatSync;
+        fs.lstatSync = (file, flags) => file === journalLinkTest ? {isSymbolicLink: () => true} : lstat(file, flags);
+        try {
+            await assert.rejects(SetupTransaction.recover(layout.root, null, policy), /Redirected transaction path/);
+        } finally { fs.lstatSync = lstat; }
+        console.log('File symlink rejection simulated (Windows denied creation). The directory junction was real.');
+    }
+    if (fs.lstatSync(journalLinkTest, {throwIfNoEntry: false})) {
+        try {
+            await assert.rejects(SetupTransaction.recover(layout.root, null, policy), /Redirected transaction path/);
+            assert(!fs.existsSync(path.join(redirect, 'missing-fixture')));
+        } finally { fs.unlinkSync(journalLinkTest); }
+    }
+    assert.equal(await SetupTransaction.recover(layout.root, null, policy), true);
+    assert.equal(fs.readFileSync(config, 'utf8'), 'staged preference');
+    assert(!fs.existsSync(transaction.journal));
+    assert(!fs.existsSync(stage));
+    console.log('Recovery security fixtures passed: authority, allowlisted pairs, original hashes, cleanup, junction and legitimate replay.');
 }
 
 async function recur(root) {
@@ -326,7 +589,9 @@ else {
         assert.equal(fs.readFileSync(legacyBinary, 'utf8'), 'standalone YTMDesktop fixture');
         assert(!fs.existsSync(path.join(legacy.vice, 'mods', 'zSpotifyRadioTrial.dll')));
         await test(await create(path.join(root, 'lifecycle')));
+        await recoverySecurity(await create(path.join(root, 'recovery-security')));
         await artworkUpgrade(await create(path.join(root, 'artwork-upgrade')));
+        await sourceArtwork(await create(path.join(root, 'source-artwork')));
         await selectionAndMigration(await create(path.join(root, 'loader-selection')));
         await missingOwnership(await create(path.join(root, 'missing-shared-manifest')), true);
         await missingOwnership(await create(path.join(root, 'missing-shared-owner')), false);
@@ -336,6 +601,10 @@ else {
         const musicDir = path.join(root, 'Música de prueba');
         fs.mkdirSync(musicDir);
         const musicOptions = await settings(music);
+        const selectSource = (layout, mode, folder, beforeCommit) =>
+            configureSource(installationLayout(layout.root), mode, folder, beforeCommit, musicOptions);
+        const selectFolder = (layout, folder, beforeCommit) =>
+            configureMusicFolder(installationLayout(layout.root), folder, beforeCommit, musicOptions);
         await runSetup('install', installationLayout(music.vice), music.game,
             {...musicOptions, requestedLoader:'vicehook'});
         for (const loader of ['vicehook', 'vise']) {
@@ -343,9 +612,9 @@ else {
                 {...musicOptions, requestedLoader:loader});
             const layout = installationLayout(music.vice);
             const ini = path.join(layout.mods, 'SpotifyRadio.ini');
-            await assert.rejects(configureMusicFolder(layout, path.join(root, 'absent'), () => {}), /existing music folder/);
+            await assert.rejects(selectFolder(layout, path.join(root, 'absent'), () => {}), /existing music folder/);
             fs.writeFileSync(ini, '[Source]\r\nMode=app\r\n');
-            await assert.rejects(configureSource(layout, 'folder', undefined, () => {}), /existing music folder/);
+            await assert.rejects(selectSource(layout, 'folder', undefined, () => {}), /existing music folder/);
             assert.equal(fs.readFileSync(ini, 'utf8'), '[Source]\r\nMode=app\r\n');
             const remaining = 'Shuffle=0\r\nSubfolders=1\r\nExecutablePath=C:\\Música\\app.exe\r\n' +
                 '[Spatial]\r\nMaxDistance=35\r\nRadioVolume=0.42\r\n[Card]\r\nEnabled=1\r\n[Controls]\r\nNextKey=75\r\n' +
@@ -362,14 +631,14 @@ else {
             }
             for (const bytes of variants) {
                 fs.writeFileSync(ini, bytes);
-                await withLock(layout.root, () => configureMusicFolder(layout, musicDir, () => {}));
+                await withLock(layout.root, () => selectFolder(layout, musicDir, () => {}));
                 assert.deepEqual(fs.readFileSync(ini), Buffer.from('\uFEFF' + expected, 'utf16le'));
             }
             const saved = fs.readFileSync(ini);
-            await withLock(layout.root, () => configureSource(layout, 'app', undefined, () => {}));
+            await withLock(layout.root, () => selectSource(layout, 'app', undefined, () => {}));
             const spotify = Buffer.from('\uFEFF' + expected.replace('Mode=folder', 'Mode=app'), 'utf16le');
             assert.deepEqual(fs.readFileSync(ini), spotify);
-            await withLock(layout.root, () => configureSource(layout, 'app', undefined, () => {}));
+            await withLock(layout.root, () => selectSource(layout, 'app', undefined, () => {}));
             assert.deepEqual(fs.readFileSync(ini), spotify);
             const report = spawnSync(process.execPath, ['Install.mjs', 'status', layout.root], {encoding:'utf8'});
             assert.equal(report.status, 0, report.stderr);
@@ -377,7 +646,7 @@ else {
             assert.equal(sourceMode, 'app');
             assert.equal(musicFolder, fs.realpathSync(musicDir));
             await assert.rejects(configureYtmOptions(layout, '1,1,80', () => {}), /Select YTMDesktop/);
-            await withLock(layout.root, () => configureSource(layout, 'ytmdesktop', undefined, () => {}));
+            await withLock(layout.root, () => selectSource(layout, 'ytmdesktop', undefined, () => {}));
             await withLock(layout.root, () => configureYtmPreferences(layout, true, true, () => {}));
             const ytmIni = fs.readFileSync(ini, 'utf16le');
             assert.match(ytmIni, /Mode=ytmdesktop/i);
@@ -405,23 +674,23 @@ else {
             assert.match(fs.readFileSync(ini, 'utf16le'), /MasterVolume=140/);
             assert.match(fs.readFileSync(ini, 'utf16le'), /RadioVolume=0\.42/);
             await withLock(layout.root, () => configureYtmPreferences(layout, true, true, () => {}, 135));
-            await withLock(layout.root, () => configureSource(layout, 'app', undefined, () => {}));
+            await withLock(layout.root, () => selectSource(layout, 'app', undefined, () => {}));
             const backToSpotify = fs.readFileSync(ini, 'utf16le');
             assert.match(backToSpotify, /Mode=app/i);
             assert.match(backToSpotify, /MasterVolume=135/);
             assert.match(backToSpotify, /RadioVolume=0\.42/);
-            await withLock(layout.root, () => configureSource(layout, 'folder', undefined, () => {}));
+            await withLock(layout.root, () => selectSource(layout, 'folder', undefined, () => {}));
             const folderIni = fs.readFileSync(ini);
             const folderText = folderIni.toString('utf16le');
             assert.match(folderText, /Mode=folder/i);
             assert.match(folderText, /MasterVolume=135/);
             assert.match(folderText, /AutoPlayOnTune=1/);
             assert.match(folderText, /Popups=1/);
-            await assert.rejects(withLock(layout.root, () => configureSource(layout, 'app', undefined, () => {
+            await assert.rejects(withLock(layout.root, () => selectSource(layout, 'app', undefined, () => {
                 throw new Error('Runner started while switching source');
             })), /Runner started/);
             assert.deepEqual(fs.readFileSync(ini), folderIni);
-            await assert.rejects(withLock(layout.root, () => configureMusicFolder(layout, musicDir, () => {
+            await assert.rejects(withLock(layout.root, () => selectFolder(layout, musicDir, () => {
                 throw new Error('Runner started while saving');
             })), /Runner started/);
             assert.deepEqual(fs.readFileSync(ini), folderIni);
@@ -466,17 +735,20 @@ else {
             }
             const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--interrupt', fixture.root, phase], {encoding: 'utf8'});
             assert.equal(child.status, 80, child.stderr);
+            const recovering = installationLayout(fixture.vice);
+            await authorizeRecoveryGame(recovering, fixture.game, options.resourceList);
+            const policy = recoveryPolicy(recovering, fixture.game, options.resourceList);
             if (phase === 'migration-ini') {
                 const journal = JSON.parse(fs.readFileSync(path.join(fixture.game, 'SpotifyRadio-game-transaction.json'), 'utf8'));
                 const backup = journal.moves.find(({to}) => path.basename(to).startsWith('SpotifyRadio.ini.backup-')).to;
                 fs.appendFileSync(backup, ' foreign edit');
                 await assert.rejects(withLock(fixture.vice, () => withLock(fixture.game,
-                    () => SetupTransaction.recover(fixture.vice, fixture.game))), /Transaction file changed/);
+                    () => SetupTransaction.recover(fixture.vice, fixture.game, policy))), /Transaction file changed/);
                 fs.writeFileSync(backup, originalDestination);
             }
             let recoveredPlan;
             await withLock(fixture.vice, () => withLock(fixture.game, async () => {
-                assert.equal(await SetupTransaction.recover(fixture.vice, fixture.game, plan => { recoveredPlan = plan; }), true);
+                assert.equal(await SetupTransaction.recover(fixture.vice, fixture.game, policy, plan => { recoveredPlan = plan; }), true);
             }));
             assert.equal(Boolean(installationLayout(fixture.vice).manifest), phase === 'move' || migrating);
             if (migrating) {
@@ -497,5 +769,10 @@ else {
             }
         }
         console.log('Installer fixtures passed: shared install, update, uninstall, original hashes, foreign edits, Unicode/source/YTM settings, legacy YTM guard, two-way INI backup and interrupted migration recovery.');
-    } finally { fs.rmSync(root, {recursive: true, force: true}); }
+    } finally {
+        const resolved = fs.realpathSync(root);
+        assert.equal(path.dirname(resolved), fs.realpathSync(fixtures));
+        assert(path.basename(resolved).startsWith('setup-test-'));
+        fs.rmSync(resolved, {recursive: true, force: true});
+    }
 }

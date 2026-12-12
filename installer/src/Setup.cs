@@ -18,7 +18,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyProduct("Spotify Radio Installer")]
 [assembly: AssemblyTitle("Spotify Radio Installer")]
-[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyVersion("2.0.1.0")]
 [assembly: AssemblyInformationalVersion(Brand.Version)]
 
 sealed class Engine : IDisposable
@@ -26,7 +26,8 @@ sealed class Engine : IDisposable
     static readonly string[] Payload = {
         "node.exe", "NODE-LICENSE.txt", "VISE-LICENSE.txt", "engine/Install.mjs", "engine/LICENSE", "engine/README.txt",
         "engine/audio-check.exe", "engine/audio-setup.mjs",
-        "engine/assets/SpotifyRadio.rgb", "engine/mods/SpotifyRadio.ini",
+        "engine/assets/SpotifyRadio.rgb", "engine/assets/YTMusicRadio.rgb", "engine/assets/LocalMusicRadio.rgb",
+        "engine/mods/SpotifyRadio.ini",
         "engine/mods/SpotifyRadioMetadata.exe", "engine/mods/SpotifySpatialAudio.exe",
         "engine/mods/zSpotifyRadioTrial.dll", "engine/mods/SpotifyRadioVise.asi", "engine/tools/setup-transaction.mjs", "engine/tools/prepare-wktt-logo.mjs", "engine/tools/reencode-chunk.mjs"
     };
@@ -63,14 +64,15 @@ sealed class Engine : IDisposable
         return Run(action, root, game, progress, null);
     }
 
-    public string Run(string action, string root, string game, Action<string> progress, string loader)
+    public string Run(string action, string root, string game, Action<string> progress, string loader, bool allowRecoveredArtwork = false)
     {
         Extract();
         string script = Path.Combine(directory, "engine", "Install.mjs");
         var start = new ProcessStartInfo(Path.Combine(directory, "node.exe"),
             Quote(script) + " " + Quote(action) + " " + Quote(root) +
             (String.IsNullOrWhiteSpace(game) ? "" : " " + Quote(game)) +
-            (String.IsNullOrWhiteSpace(loader) ? "" : " " + Quote("--loader=" + loader))) {
+            (String.IsNullOrWhiteSpace(loader) ? "" : " " + Quote("--loader=" + loader)) +
+            (allowRecoveredArtwork ? " --allow-recovered-artwork" : "")) {
             WorkingDirectory = Path.GetDirectoryName(script), UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
@@ -150,6 +152,8 @@ sealed class Layout
     public bool installedLoaderAvailable { get; set; }
     public Dictionary<string, LoaderStatus> loaders { get; set; }
     public string sourceMode { get; set; }
+    public string artworkMode { get; set; }
+    public bool artworkOwnershipIncomplete { get; set; }
     public string musicFolder { get; set; }
     public bool ytmAutoplay { get; set; }
     public bool ytmPopups { get; set; }
@@ -279,7 +283,7 @@ sealed class Setup : Form
             refresh.Stop(); refresh.Start();
         };
         game.TextChanged += (sender, e) => { if (!changing) manualGame = true; };
-        Shown += async (sender, e) => await Detect();
+        Shown += async (sender, e) => await RestorePathsOrDetect();
         FormClosing += (sender, e) => {
             if (busy) {
                 e.Cancel = true;
@@ -490,7 +494,13 @@ sealed class Setup : Form
             SetRoot(selected);
             await Inspect(true);
         };
-        browseGame.Click += (sender, e) => { var chosen = Browse(game.Text); if (chosen != null) game.Text = chosen; };
+        browseGame.Click += (sender, e) => {
+            var chosen = Browse(game.Text);
+            if (chosen == null) return;
+            game.Text = chosen;
+            RememberPaths();
+        };
+        game.Validated += (sender, e) => { if (!changing && manualGame) RememberPaths(); };
         detect.Click += async (sender, e) => await Detect();
         install.Click += async (sender, e) => await Operate("install");
         update.Click += async (sender, e) => await Operate(layout != null && layout.pending ? "recover" : "update");
@@ -547,7 +557,7 @@ sealed class Setup : Form
         confirm.Text = T("Confirm and test", "Confirmar y probar");
         verify.Text = T("Test again", "Repetir prueba");
         diagnose.Text = T("Diagnostics", "Diagnosticar");
-        ytmAutoplay.Text = T("Play on tune-in", "Reproducir al sintonizar");
+        ytmAutoplay.Text = T("Play on first tune-in", "Reproducir al sintonizar por primera vez");
         ytmPopups.Text = T("YTMDesktop popups", "Avisos de YTMDesktop");
         ytmVolumeTitle.Text = T("YTMDesktop volume", "Volumen de YTMDesktop");
         UpdateYtmVolumeLabel();
@@ -747,7 +757,7 @@ sealed class Setup : Form
         bool local = selection == 1;
         string mode = local ? "folder" : selection == 2 ? "ytmdesktop" : "app";
         if (local && String.IsNullOrEmpty(layout.musicFolder)) await ChooseMusicFolder();
-        else if (!Same(layout.sourceMode, mode)) await SaveSource("source", mode, local);
+        else if (!Same(layout.sourceMode, mode) || !Same(layout.artworkMode, mode)) await SaveSource("source", mode, local);
     }
 
     async Task SaveYtmOptions(bool changeVolume)
@@ -770,15 +780,42 @@ sealed class Setup : Form
         ytmVolumeValue.Text = ytmVolume.Value.ToString(CultureInfo.InvariantCulture) + "%";
     }
 
+    bool ConfirmRecoveredArtwork(string mode)
+    {
+        if (!layout.artworkOwnershipIncomplete || String.IsNullOrEmpty(mode) || Same(layout.artworkMode, mode)) return false;
+        return MessageBox.Show(this,
+            T("This game's owner list was recovered and only lists this runner. Apply the selected source logo only if no other runner uses this game folder. Both backups will be verified and kept.",
+              "Se recuperó el registro de esta carpeta del juego y solo figura este runner. Aplica el logo de la fuente solo si ningún otro runner usa esta carpeta. Se verificarán y conservarán ambos respaldos."),
+            T("Confirm station logo change", "Confirmar cambio de logo"), MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+    }
+
     async Task SaveSource(string action, string value, bool local)
     {
         string runner = layout.root;
+        bool allowRecoveredArtwork = ConfirmRecoveredArtwork(local ? "folder" : value);
         Begin(T("Saving audio source…", "Guardando la fuente de audio…"));
         try {
-            string result = await Task.Run(() => engine.Run(action, runner, value, null));
+            string result = await Task.Run(() => engine.Run(action, runner, value, null, null, allowRecoveredArtwork));
             await LoadLayout(false);
             lastPreview = null;
-            if (local) details.Text = result;
+            bool sharedArtwork = result.Contains("The source was saved. The shared game artwork was kept");
+            details.Text = TranslateArtwork(result);
+            if (result.Contains("Recovered the previous game transaction")) {
+                status.Text = T("Recovery complete. Select the source again.", "Recuperación completada. Selecciona la fuente de nuevo.");
+                return;
+            }
+            if (result.Contains("The artwork was kept because the game owner list was recovered")) {
+                status.ForeColor = Warning;
+                status.Text = T("Source saved. The current logo was kept.", "Fuente guardada. Se conservó el logo actual.");
+                return;
+            }
+            if (sharedArtwork) {
+                status.ForeColor = Warning;
+                status.Text = T("Source saved. The logo is shared with other runners.",
+                                "Fuente guardada. El logo se comparte con otros runners.");
+                return;
+            }
             status.Text = local
                 ? T("Local music selected. You can open the runner.", "Música local seleccionada. Ya puedes abrir el runner.")
                 : Same(value, "ytmdesktop")
@@ -786,6 +823,18 @@ sealed class Setup : Form
                     : T("Spotify selected. You can check the output with Confirm and test.", "Spotify seleccionado. Puedes comprobar la salida con Confirmar y probar.");
         } catch (Exception error) { ShowError(error); }
         finally { End(); }
+    }
+
+    string TranslateArtwork(string text)
+    {
+        if (!spanish) return text;
+        return text
+            .Replace("Updated the station artwork and preserved the original backup.",
+                     "Se actualizó el logo de la estación y se conservó el respaldo original.")
+            .Replace("The source was saved. The shared game artwork was kept because other runners may use it.",
+                     "Se guardó la fuente. Se conservó el logo compartido porque otros runners podrían usarlo.")
+            .Replace("The artwork was kept because the game owner list was recovered and could be incomplete.",
+                     "Se conservó el logo porque el registro de propietarios del juego se recuperó y podría estar incompleto.");
     }
 
     void SetRoot(string folder)
@@ -799,6 +848,90 @@ sealed class Setup : Form
         layout = null;
         ResetLoader();
         lastPreview = null;
+    }
+
+    sealed class SavedPaths
+    {
+        public string Runner { get; set; }
+        public string Game { get; set; }
+    }
+
+    static string PathsFile()
+    {
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                            "SpotifyRadio", "installer-paths.json");
+    }
+
+    static bool IsAbsoluteFolder(string input)
+    {
+        return !String.IsNullOrWhiteSpace(input) && Path.IsPathRooted(input) &&
+               Same(Path.GetFullPath(input).TrimEnd('\\'),input.TrimEnd('\\'));
+    }
+
+    static string ValidGameFolder(string input)
+    {
+        if (!IsAbsoluteFolder(input)) return null;
+        return File.Exists(Path.Combine(input,"data.rpf")) &&
+               File.Exists(Path.Combine(input,"data","ttdb","ui","ttdb_ui.ttpf")) ? Path.GetFullPath(input) : null;
+    }
+
+    static SavedPaths ReadPaths(string filename)
+    {
+        try {
+            var info = new FileInfo(filename);
+            if (!info.Exists || info.Length > 16384) return null;
+            var saved = new JavaScriptSerializer().Deserialize<SavedPaths>(File.ReadAllText(filename));
+            if (saved == null || !IsAbsoluteFolder(saved.Runner)) return null;
+            saved.Runner = FindRoot(saved.Runner);
+            if (saved.Runner == null) return null;
+            try { saved.Game = ValidGameFolder(saved.Game); }
+            catch (ArgumentException) { saved.Game = null; }
+            catch (NotSupportedException) { saved.Game = null; }
+            catch (IOException) { saved.Game = null; }
+            return saved;
+        } catch (IOException) {} catch (UnauthorizedAccessException) {}
+          catch (ArgumentException) {} catch (InvalidOperationException) {} catch (NotSupportedException) {}
+        return null;
+    }
+
+    static void WritePaths(string filename, SavedPaths paths)
+    {
+        string directory = Path.GetDirectoryName(filename);
+        Directory.CreateDirectory(directory);
+        string pending = Path.Combine(directory, "paths-" + Guid.NewGuid().ToString("N") + ".tmp");
+        try {
+            File.WriteAllText(pending, new JavaScriptSerializer().Serialize(paths));
+            if (File.Exists(filename)) File.Replace(pending,filename,null);
+            else File.Move(pending,filename);
+        } finally { File.Delete(pending); }
+    }
+
+    void RememberPaths()
+    {
+        try {
+            string runner = FindRoot(root.Text.Trim());
+            if (runner == null) return;
+            string selectedGame = ValidGameFolder(game.Text.Trim());
+            var prior = ReadPaths(PathsFile());
+            if (prior != null && Same(prior.Runner,runner)) {
+                if (selectedGame == null) selectedGame = prior.Game;
+                if (Same(prior.Game,selectedGame)) return;
+            }
+            WritePaths(PathsFile(), new SavedPaths {Runner=runner,Game=selectedGame});
+        } catch (IOException) {} catch (UnauthorizedAccessException) {}
+          catch (ArgumentException) {} catch (NotSupportedException) {}
+    }
+
+    async Task RestorePathsOrDetect()
+    {
+        var saved = ReadPaths(PathsFile());
+        if (saved == null) {
+            await Detect();
+            return;
+        }
+        SetRoot(saved.Runner);
+        if (saved.Game != null) game.Text = saved.Game;
+        await Inspect(true);
     }
 
     static string FindRoot(string input)
@@ -951,8 +1084,13 @@ sealed class Setup : Form
         layout = new JavaScriptSerializer().Deserialize<Layout>(result);
         changing = true;
         root.Text = layout.root;
-        if (layout.installed || !manualGame) game.Text = layout.game ?? "";
+        if (layout.installed || !manualGame) {
+            var saved = String.IsNullOrWhiteSpace(layout.game) ? ReadPaths(PathsFile()) : null;
+            game.Text = layout.game ?? "";
+            if (saved != null && Same(saved.Runner,layout.root) && saved.Game != null) game.Text = saved.Game;
+        }
         changing = false;
+        RememberPaths();
         if (report) status.Text = layout.viceHook || layout.vise
             ? T("Installation detected.", "Instalación detectada.")
             : T("Install a compatible loader before installing or updating the mod.", "Instala un cargador compatible antes de instalar o actualizar el mod.");
@@ -978,12 +1116,13 @@ sealed class Setup : Form
         bool migrated = action == "update" && SelectedLoader() != layout.loader;
         string selected = layout.root;
         string gameFolder = action == "install" ? game.Text.Trim() : null;
+        bool allowRecoveredArtwork = action == "update" && ConfirmRecoveredArtwork(layout.sourceMode);
         Begin(T("Preparing…", "Preparando…"));
         bool previewStarted = action == "verify-audio";
         if (action == "audio" || previewStarted) lastPreview = null;
         try {
             string result = await Task.Run(() => engine.Run(action, selected, gameFolder,
-                stage => BeginInvoke((Action)(() => ShowStage(stage))), loaderArgument));
+                stage => BeginInvoke((Action)(() => ShowStage(stage))), loaderArgument, allowRecoveredArtwork));
             if (action == "audio") {
                 previewStarted = true;
                 result += Environment.NewLine + await Task.Run(() => engine.Run(
@@ -991,10 +1130,8 @@ sealed class Setup : Form
             }
             const string iniBackupPrefix = "Destination INI backup: ";
             bool backedUpIni = result.Contains(iniBackupPrefix);
-            details.Text = result.Replace(iniBackupPrefix, T(iniBackupPrefix, "Respaldo del INI de destino: "));
+            details.Text = TranslateArtwork(result).Replace(iniBackupPrefix, T(iniBackupPrefix, "Respaldo del INI de destino: "));
             if (spanish) details.Text = details.Text
-                .Replace("Updated the station artwork and preserved the original backup.",
-                         "Se actualizó el logo de la estación y se conservó el respaldo original.")
                 .Replace("The previous station artwork was kept because the original backup could not be verified.",
                          "Se conservó el logo anterior porque no se pudo verificar el respaldo original.");
             await LoadLayout(false);
@@ -1194,10 +1331,24 @@ sealed class Setup : Form
             string vice = Path.Combine(mods, "ViceHook.dll"), vise = Path.Combine(bin, "vise_core.dll");
             string proxy = Path.Combine(bin, "xinput1_4.dll"), runner = Path.Combine(bin, "larp.exe");
             string registered = Path.Combine(bin, "SpotifyRadio-install.json"), renamed = Path.Combine(bin, "renamed-runner.exe");
+            string paths = Path.Combine(path,"installer-paths.json"), game = Path.Combine(path,"Mi juego");
+            string data = Path.Combine(game,"data"), ttdb = Path.Combine(data,"ttdb"), ui = Path.Combine(ttdb,"ui");
+            string artwork = Path.Combine(ui,"ttdb_ui.ttpf"), dataRpf = Path.Combine(game,"data.rpf");
             Directory.CreateDirectory(mods);
             try {
                 File.WriteAllText(runner, "");
                 if (!Same(FindRoot(mods), path) || !Same(FindRoot(bin), path)) return 11;
+                Directory.CreateDirectory(ui);
+                File.WriteAllText(dataRpf,"fixture");
+                File.WriteAllText(artwork,"fixture");
+                WritePaths(paths,new SavedPaths {Runner=path,Game=game});
+                var restored = ReadPaths(paths);
+                if (restored==null || !Same(restored.Runner,path) || !Same(restored.Game,game)) return 23;
+                File.Delete(artwork);
+                restored=ReadPaths(paths);
+                if (restored==null || restored.Game!=null) return 24;
+                WritePaths(paths,new SavedPaths {Runner=Path.Combine(path,"missing"),Game=game});
+                if (ReadPaths(paths)!=null) return 25;
                 var serializer = new JavaScriptSerializer();
                 Action refresh = () => {
                     form.layout = serializer.Deserialize<Layout>(driver.Run("status", path, null, null));
@@ -1236,9 +1387,10 @@ sealed class Setup : Form
                 if (form.source.SelectedIndex != 0 || (string)form.source.Items[1] != "Local music" ||
                     !form.confirm.Enabled || !form.verify.Enabled) return 22;
             } finally {
-                foreach (string file in new[]{vice, vise, proxy, runner, registered, renamed}) File.Delete(file);
-                Directory.Delete(mods);
-                Directory.Delete(bin);
+                foreach (string file in new[]{vice, vise, proxy, runner, registered, renamed, paths, artwork, dataRpf})
+                    if (File.Exists(file)) File.Delete(file);
+                foreach (string directory in new[]{mods,bin,ui,ttdb,data,game})
+                    if (Directory.Exists(directory)) Directory.Delete(directory);
                 Directory.Delete(path);
             }
         }

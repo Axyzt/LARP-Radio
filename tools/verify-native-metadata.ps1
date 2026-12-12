@@ -56,6 +56,11 @@ CheckBytes 0x669f9b '48 89 ce 8b 89 2c 01 00 00'
 CheckBytes 0x530d5e0 '56 57 53 48 83 ec 20 8b'
 CheckBytes 0x530d3f2 '48 89 f1 e8 e6 01 00 00'
 CheckBytes 0x530d61d '48 8b 86 e8 12 00 00 48 8b 0c f8'
+CheckBytes 0x12ac20 '48 8b 05 b1 ff 86 09 0f b7 50 28 41 b8 9c 0e 79 2c 48 8b 48 20 e9 76 db fb ff'
+CheckBytes 0xe87b0 '56 66 85 d2 74 57 0f b7 d2'
+CheckBytes 0x5229600 '80 f9 02 0f 94 c0 c3'
+CheckBytes 0x4c083b0 '48 83 ec 28 48 8b 05 3d 4a f5 05'
+CheckBytes 0x4c083cd '48 85 c0 74 08 8a 80 d7 03 00 00'
 $callers = @(
     @{ Caller=[uint32]0x4bf3a10; Target=[uint32]0x4c0bbd0 },
     @{ Caller=[uint32]0x4bf39b0; Target=[uint32]0x4c0bd00 }

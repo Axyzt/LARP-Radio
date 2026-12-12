@@ -34,7 +34,7 @@ struct PortablePrompt {
 };
 
 inline PortablePrompt portablePrompt(const char* text) {
-    char words[96]{};
+    char words[128]{};
     size_t length = 0;
     for (; *text && length + 1 < sizeof(words); ++text) {
         char ch = *text;
@@ -47,8 +47,14 @@ inline PortablePrompt portablePrompt(const char* text) {
     if (equals("turn on") || equals("encender")) return {PowerPrompt::TurnOn, 0};
     if (equals("turn off") || equals("apagar")) return {PowerPrompt::TurnOff, 0};
     const char* setting = nullptr;
-    if (!std::strncmp(words, "volume ", 7)) setting = words + 7;
-    if (!std::strncmp(words, "volumen ", 8)) setting = words + 8;
+    // Native controller prompts can prefix the label with a glyph or key name.
+    for (const char* word = words; *word; ) {
+        if (!std::strncmp(word, "volume ", 7)) { setting = word + 7; break; }
+        if (!std::strncmp(word, "volumen ", 8)) { setting = word + 8; break; }
+        const auto* separator = std::strchr(word, ' ');
+        if (!separator) break;
+        word = separator + 1;
+    }
     if (!setting) return {};
     const auto level = [&](const char* value) { return std::strcmp(setting, value) == 0; };
     if (level("high") || level("loud") || level("alto")) return {PowerPrompt::Unknown, 100};
@@ -116,11 +122,7 @@ private:
 class OnFoot {
 public:
     FootMode current() const { return mode; }
-    void step(bool eligible, bool selected, bool retuning, FootMode key) {
-        if (!eligible) {
-            *this = {};
-            return;
-        }
+    bool step(bool selected, bool retuning, bool otherStation, bool receiverOff, FootMode key) {
         if (key != FootMode::Off) {
             const bool stop = key == mode;
             *this = {};
@@ -128,38 +130,57 @@ public:
                 mode = key;
                 linked = selected;
             }
-            return;
+            return stop && key == FootMode::Headgear;
         }
         if (retuning) {
             stable = 0;
-            return;
+            return false;
         }
         if (!selected) {
-            if (linked) *this = {};
+            if (mode == FootMode::Headgear) {
+                if (otherStation) {
+                    mode = FootMode::Off;
+                    linked = false;
+                    headgearDetuned = true;
+                } else if (linked && receiverOff) {
+                    *this = {};
+                    otherFrames = 10;
+                    return true;
+                }
+            } else if (linked) {
+                *this = {};
+            }
             if (otherFrames < 10) ++otherFrames;
             stable = 0;
-            return;
+            return false;
         }
         if (mode != FootMode::Off) {
             linked = true;
-            return;
+            return false;
         }
-        if (otherFrames >= 10 && ++stable >= 3) {
+        if ((headgearDetuned || otherFrames >= 10) && ++stable >= 3) {
             mode = FootMode::Headgear;
             linked = true;
+            headgearDetuned = false;
             stable = otherFrames = 0;
         }
+        return false;
+    }
+
+    bool headgearMuted(bool selected, bool otherStation) const {
+        return !selected && (headgearDetuned || (mode == FootMode::Headgear && (linked || otherStation)));
     }
 private:
     unsigned stable = 0, otherFrames = 0;
     FootMode mode = FootMode::Off;
-    bool linked = false;
+    bool linked = false, headgearDetuned = false;
 };
 
 struct PersonalRadioInput {
     uint64_t now = 0;
     bool eligible = false, nativeOnFoot = false, tunerIdle = false, selected = false;
     bool retuning = false, paused = false, powerButton = false;
+    bool otherStation = false, headgearReceiverOff = false;
     FootMode shortcut = FootMode::Off;
     PortableHints hints{};
 };
@@ -167,6 +188,10 @@ struct PersonalRadioInput {
 class PersonalRadio {
 public:
     FootMode current() const { return portable.active() ? FootMode::Portable : foot.current(); }
+    bool poweredOff() const { return confirmedOff; }
+    bool headgearMuted(const PersonalRadioInput& in) const {
+        return current() != FootMode::Portable && foot.headgearMuted(in.selected, in.otherStation);
+    }
     bool listenForPower(const PersonalRadioInput& in) const {
         return in.nativeOnFoot && in.tunerIdle && !in.retuning && foot.current() == FootMode::Off &&
             in.hints.station == PortableStation::Ours;
@@ -184,6 +209,7 @@ public:
             *this = {};
             return false;
         }
+        const auto previousDevice = current();
         const bool wasPortable = portable.active();
         const bool candidate = listenForPower(in);
         const bool previouslyOff = power.blocked() || wasOff;
@@ -195,9 +221,13 @@ public:
         const bool placed = portable.update(in.now, in.nativeOnFoot && in.tunerIdle && !in.retuning &&
             foot.current() == FootMode::Off, candidate && !off, in.shortcut != FootMode::Off, restore);
         const auto command = in.shortcut == FootMode::Portable && wasPortable ? FootMode::Off : in.shortcut;
-        foot.step(true, in.selected, in.retuning || !in.nativeOnFoot, command);
-        if (candidate && in.hints.volume) volume = in.hints.volume;
-        if (!candidate) volume = 100;
+        const bool headgearOff = foot.step(in.selected, in.retuning || !in.nativeOnFoot, in.otherStation, in.headgearReceiverOff, command);
+        const auto device = current();
+        if (device != FootMode::Off || in.otherStation) confirmedOff = false;
+        else if (headgearOff || (previousDevice == FootMode::Portable && !in.retuning)) confirmedOff = true;
+        if ((candidate || device == FootMode::Portable) && in.hints.station == PortableStation::Ours && in.hints.volume)
+            volume = in.hints.volume;
+        if (!candidate && current() != FootMode::Portable) volume = 100;
         wasOff = candidate && off;
         if (current() != FootMode::Portable && !candidate) hasAnchor = false;
         return (placed && !restore) || (command == FootMode::Portable && foot.current() == FootMode::Portable);
@@ -212,11 +242,11 @@ public:
         if (current() == FootMode::Headgear) return {1, 1};
         if (current() != FootMode::Portable || !hasAnchor) return {};
         auto gain = spatialGain(anchor, listener, camera, right, false, true, range);
-        const float scale = portable.active() ? volume / 100.0f : 1.0f;
+        const float scale = volume / 100.0f;
         return {gain.left * scale, gain.right * scale};
     }
 
-    unsigned portableVolume() const { return portable.active() ? volume : 100; }
+    unsigned portableVolume() const { return current() == FootMode::Portable ? volume : 100; }
 private:
     static bool recent(uint64_t now, uint64_t tick) { return tick && now >= tick && now - tick <= 450; }
     OnFoot foot;
@@ -224,22 +254,29 @@ private:
     PortablePower power;
     Position anchor{};
     unsigned volume = 100;
-    bool hasAnchor = false, wasOff = false;
+    bool hasAnchor = false, wasOff = false, confirmedOff = false;
 };
 
-class PersonalTransport {
+class ReceiverTransport {
 public:
-    void step(bool personal, bool vehicleAudio, bool seated) {
-        if (personal) state = DeviceTransport::Listening;
-        else if (vehicleAudio) {
-            if (state == DeviceTransport::Stopped) state = DeviceTransport::Listening;
-        } else if (previousPersonal) state = seated ? DeviceTransport::Idle : DeviceTransport::Stopped;
-        else if (state == DeviceTransport::Listening) state = DeviceTransport::Idle;
-        previousPersonal = personal;
+    void step(bool listening, bool poweredOff, uint64_t now) {
+        if (listening) {
+            state = DeviceTransport::Listening;
+            pendingStop = 0;
+        } else if (!poweredOff) {
+            pendingStop = 0;
+            if (state == DeviceTransport::Listening) state = DeviceTransport::Idle;
+        } else if (state == DeviceTransport::Listening) {
+            if (!pendingStop) pendingStop = now;
+            if (now - pendingStop >= 250) {
+                state = DeviceTransport::Stopped;
+                pendingStop = 0;
+            }
+        }
     }
     DeviceTransport current() const { return state; }
 private:
     DeviceTransport state = DeviceTransport::Idle;
-    bool previousPersonal = false;
+    uint64_t pendingStop = 0;
 };
 }

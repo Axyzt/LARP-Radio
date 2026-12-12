@@ -125,8 +125,8 @@ void traceLayout(TracePoint point, LONG sequence, const char* reason, LiveRegist
     char text[81]{}, message[470]{};
     describeLabel(label.widget, text);
     std::snprintf(message, sizeof(message),
-        "[SpotifyMetadataDiag] Layout seq=%ld %s slots=%u label[%08x]=%u/%s expected=<Spotify Radio | WKTT aliases> received=<%s> title[%08x]=%u/%s artist[%08x]=%u/%s.",
-        sequence, reason, registry.count, mediaTitle, label.index, label.status, text,
+        "[SpotifyMetadataDiag] Layout seq=%ld %s slots=%u label[%08x]=%u/%s expected=<%s | WKTT aliases> received=<%s> title[%08x]=%u/%s artist[%08x]=%u/%s.",
+        sequence, reason, registry.count, mediaTitle, label.index, label.status, stationName(), text,
         songTitle, title.index, title.status, artistName, artist.index, artist.status);
     logLine(message);
 }

@@ -13,6 +13,21 @@ constexpr uint32_t styleProperty = 0xb90f95b4;
 // The prefab binds this style to the false branch of _isAudioEnabled.
 constexpr uint32_t radioOffStyle = 0x44fe7615;
 constexpr char spotifyLabel[] = "Spotify Radio";
+constexpr char ytmLabel[] = "YT Music Radio";
+constexpr char localLabel[] = "Local Music Radio";
+std::atomic<const char*> brandedLabel{spotifyLabel};
+
+void setStationSource(AudioSource::Mode mode) {
+    const char* name = spotifyLabel;
+    if (mode == AudioSource::Mode::YTMusicDesktop) name = ytmLabel;
+    else if (mode == AudioSource::Mode::Folder) name = localLabel;
+    brandedLabel.store(name, std::memory_order_relaxed);
+}
+
+const char* stationName() {
+    return brandedLabel.load(std::memory_order_relaxed);
+}
+
 using Update = void (*)(uintptr_t, const uint32_t*);
 using SetRaw = void (*)(uintptr_t, const char*);
 
@@ -24,6 +39,7 @@ std::atomic<const DesktopBridge*> desktop{nullptr};
 std::atomic<bool> receiverOff{false};
 std::atomic<uint32_t> mediaIndex{UINT32_MAX}, titleIndex{UINT32_MAX}, artistIndex{UINT32_MAX};
 std::atomic<bool> watchSelector{false};
+std::atomic<bool> selectorOwnLabel{false};
 std::atomic<bool> nativeBackend{false};
 std::atomic<ULONGLONG> selectorLabelAt{0}, selectorLayoutAt{0};
 constexpr ULONGLONG selectorLifetimeMs = 250;
@@ -102,8 +118,8 @@ bool radioTextName(uintptr_t widget, uint32_t& name) {
 }
 
 bool isStockWkttLabel(uintptr_t widget) {
-    // The two WKTT localization keys resolve to these distinct strings
-    // across the supported executable's 13 language tables.
+    // Both WKTT entries in each of the 13 localization tables in the
+    // verified game archive resolve to one of these six strings.
     constexpr const char* labels[]{
         "WKTT", "NSLV", "WKTT (Sabemos la verdad)", "~fo|FontName=$font7~WKTT~fo~",
         u8"\u6d1e\u82e5\u89c2\u706b", u8"\u771f\u76f8\u5927\u63ed\u79d8",
@@ -114,17 +130,21 @@ bool isStockWkttLabel(uintptr_t widget) {
     return false;
 }
 
-enum class StationLabel { Other, StockWktt, Spotify };
+enum class StationLabel { Other, StockWktt, Branded };
 
 StationLabel stationLabel(uintptr_t widget) {
     if (!widget) return StationLabel::Other;
-    if (rawEquals(widget, spotifyLabel, true)) return StationLabel::Spotify;
+    const char* name = stationName();
+    if (rawEquals(widget, name, true)) return StationLabel::Branded;
+    // The existing installer may already have applied this label to the
+    // Spanish resource. It still identifies the WKTT slot for the other sources.
+    if (name != spotifyLabel && rawEquals(widget, spotifyLabel, true)) return StationLabel::StockWktt;
     return isStockWkttLabel(widget) ? StationLabel::StockWktt : StationLabel::Other;
 }
 
-// Trace only the station label. Never read more than a short printable sample
-// of a validated label widget, even when its text buffer is unreadable.
-void describeLabel(uintptr_t widget, char (&text)[81]) {
+// Read only a bounded printable sample of a validated text widget.
+template<size_t Size>
+void describeLabel(uintptr_t widget, char (&text)[Size]) {
     uintptr_t raw = 0;
     if (!widget || !read(widget + 0x190, raw)) {
         strcpy_s(text, "<unavailable>");
@@ -178,21 +198,28 @@ void update(uintptr_t widget, const uint32_t* property) {
     const uint32_t key = *property;
     uint32_t name = 0;
     if ((key != rawProperty && key != textProperty && key != styleProperty) || !radioTextName(widget, name)) {
-        original(widget, property);
-        if ((key == rawProperty || key == textProperty) && portable_ui::enabled.load(std::memory_order_relaxed) &&
-            portable_ui::station.load(std::memory_order_relaxed) == spotify_radio::PortableStation::Ours) {
-            // Read-only observer for portable action labels. The native
-            // station/title/artist bindings and artwork stay untouched.
-            uintptr_t table = 0;
-            uint32_t scope = 0, otherName = 0;
-            if (read(widget, table) && table == gameBase + textClass &&
+        uintptr_t table = 0;
+        uint32_t scope = 0, otherName = 0;
+        const auto actionLabel = [&] {
+            return read(widget, table) && table == gameBase + textClass &&
                 read(widget + 0x80, scope) && scope == screenId &&
                 read(widget + 0x134, otherName) && otherName != mediaTitle &&
-                otherName != songTitle && otherName != artistName) {
-                char text[81]{};
-                describeLabel(widget, text);
-                portable_ui::observePrompt(text, GetTickCount64());
-            }
+                otherName != songTitle && otherName != artistName;
+        };
+        const bool observe = (key == rawProperty || key == textProperty) &&
+            portable_ui::enabled.load(std::memory_order_relaxed) &&
+            portable_ui::station.load(std::memory_order_relaxed) == spotify_radio::PortableStation::Ours &&
+            actionLabel();
+        char incoming[128]{};
+        if (observe) describeLabel(widget, incoming);
+        original(widget, property);
+        if (observe && actionLabel()) {
+            char text[128]{};
+            describeLabel(widget, text);
+            // The original setter can consume a transient volume label before returning.
+            if (!spotify_radio::portablePrompt(text).volume && spotify_radio::portablePrompt(incoming).volume)
+                portable_ui::observePrompt(incoming, GetTickCount64());
+            portable_ui::observePrompt(text, GetTickCount64());
         }
         return;
     }
@@ -231,6 +258,7 @@ void update(uintptr_t widget, const uint32_t* property) {
     if (!radioTextName(widget, currentName) || currentName != name ||
         !read(widget + 0x130, currentIndex) || currentIndex != index) return;
     const auto after = stationLabel(widget);
+    selectorOwnLabel.store(after != StationLabel::Other, std::memory_order_relaxed);
     if (portable_ui::enabled.load(std::memory_order_relaxed)) {
         const auto visible = compareText(widget, "");
         if (after != StationLabel::Other || (before != StationLabel::Other && visible != TextMatch::Different))
@@ -239,17 +267,17 @@ void update(uintptr_t widget, const uint32_t* property) {
             portable_ui::observeStation(spotify_radio::PortableStation::Other, GetTickCount64());
     }
     if (after != StationLabel::Other && before == StationLabel::Other) observeLabel(after, index);
-    if (after == StationLabel::StockWktt) applyText(widget, spotifyLabel);
+    if (after == StationLabel::StockWktt) applyText(widget, stationName());
     if (before != StationLabel::Other || after != StationLabel::Other)
-        reportOnce(1, "[SpotifyMetadataPreview] Native Spotify Radio label observed.");
+        reportOnce(1, "[SpotifyMetadataPreview] Native WKTT replacement label observed.");
     const bool matched = before != StationLabel::Other || after != StationLabel::Other;
     if (((matched && mayTraceMatched) || (!matched && mayTraceRejected)) &&
         traceAllowed(matched ? TracePoint::LabelMatched : TracePoint::LabelRejected, sequence)) {
         char afterText[81]{}, line[340]{};
         describeLabel(widget, afterText);
         std::snprintf(line, sizeof(line),
-            "[SpotifyMetadataDiag] Selector label seq=%ld widget=%08x slot=%u matched=%d expected=<Spotify Radio | WKTT aliases> before=<%s> after=<%s>.",
-            sequence, name, index, matched, beforeText, afterText);
+            "[SpotifyMetadataDiag] Selector label seq=%ld widget=%08x slot=%u matched=%d expected=<%s | WKTT aliases> before=<%s> after=<%s>.",
+            sequence, name, index, matched, stationName(), beforeText, afterText);
         logLine(line);
     }
 }
