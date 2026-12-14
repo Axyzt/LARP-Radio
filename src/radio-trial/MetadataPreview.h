@@ -17,10 +17,11 @@ constexpr char ytmLabel[] = "YT Music Radio";
 constexpr char localLabel[] = "Local Music Radio";
 std::atomic<const char*> brandedLabel{spotifyLabel};
 
-void setStationSource(AudioSource::Mode mode) {
+void setStationSource(const AudioSource& source) {
     const char* name = spotifyLabel;
-    if (mode == AudioSource::Mode::YTMusicDesktop) name = ytmLabel;
-    else if (mode == AudioSource::Mode::Folder) name = localLabel;
+    if (source.mode == AudioSource::Mode::YTMusicDesktop) name = ytmLabel;
+    else if (source.mode == AudioSource::Mode::Folder) name = localLabel;
+    else if (source.mode == AudioSource::Mode::Player) name = source.player->station;
     brandedLabel.store(name, std::memory_order_relaxed);
 }
 

@@ -72,6 +72,9 @@ internal static class RadioDesktop {
             return session => SpotifyMetadataSource(session.SourceAppUserModelId);
         if (String.Equals(mode, "ytmdesktop", StringComparison.OrdinalIgnoreCase))
             return session => YTMusicMetadataSource(session.SourceAppUserModelId);
+        var player = FindPlayer(mode);
+        if (player != null)
+            return session => PlayerMetadataSource(player, session.SourceAppUserModelId);
         if (!String.Equals(mode, "external", StringComparison.OrdinalIgnoreCase)) return session => false;
         var image = Option(folder, "Source", "ExecutablePath", "");
         var selected = Option(folder, "Source", "SessionId", "");
@@ -189,7 +192,7 @@ internal static class RadioDesktop {
                     if (session==null || view.ReadInt32(DeviceTransportOffset)!=device) continue;
                     var state=session.GetPlaybackInfo().PlaybackStatus;
                     if (initialTune && !entered) {
-                        // The existing YTMDesktop opt-in applies only to the first tune-in.
+                        // AutoPlayOnTune applies only to the first tune-in.
                         if (autoPlayOnTune && (state==GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused ||
                                                state==GlobalSystemMediaTransportControlsSessionPlaybackStatus.Stopped))
                             Note(ChangePlayback(session,true,true) ? "Tune-in: play accepted." : "Tune-in: play not confirmed.");
@@ -224,6 +227,53 @@ internal static class RadioDesktop {
                String.Equals(app,"SpotifyAB.SpotifyMusic",StringComparison.OrdinalIgnoreCase) ||
                app.StartsWith("SpotifyAB.SpotifyMusic_",StringComparison.OrdinalIgnoreCase) ||
                app.StartsWith("SpotifyAB.SpotifyMusic!",StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Same players as desktopPlayers in AudioSource.h.
+    sealed class Player {
+        internal readonly string Id, Label, Section;
+        internal readonly string[] Tokens;
+        internal Player(string id, string label, string section, params string[] tokens) {
+            Id=id; Label=label; Section=section; Tokens=tokens;
+        }
+    }
+    static readonly Player[] Players = {
+        new Player("applemusic", "Apple Music", "AppleMusic", "appleinc.applemusicwin", "applemusic.exe"),
+        new Player("tidal", "TIDAL", "TIDAL", "tidal"),
+        new Player("deezer", "Deezer", "Deezer", "deezer"),
+        new Player("amazonmusic", "Amazon Music", "AmazonMusic", "amazonmusic", "amazon music"),
+        new Player("qobuz", "Qobuz", "Qobuz", "qobuz"),
+        new Player("cider", "Cider", "Cider", "cider")
+    };
+
+    static Player FindPlayer(string mode) {
+        if (String.Equals(mode, "apple-music", StringComparison.OrdinalIgnoreCase)) mode = "applemusic";
+        return Players.FirstOrDefault(p => String.Equals(p.Id, mode, StringComparison.OrdinalIgnoreCase));
+    }
+
+    static bool PlayerMetadataSource(Player player, string id) {
+        if (String.IsNullOrWhiteSpace(id)) return false;
+        string app = id.Substring(id.LastIndexOfAny(new[]{'\\','/'}) + 1).ToLowerInvariant();
+        // A web player's session belongs to the browser and cannot be captured by this source.
+        if (new[]{"chrome", "firefox", "msedge", "opera", "vivaldi", "brave", ".com"}.Any(
+            browser => app.Contains(browser))) return false;
+        return player.Tokens.Any(token => app.Contains(token));
+    }
+
+    // Apple Music for Windows publishes "Artist \u2014 Album" as the artist and leaves the album empty.
+    static string AppleMusicArtist(string artist, string album) {
+        if (String.IsNullOrEmpty(artist) || !String.IsNullOrEmpty(album)) return artist ?? "";
+        int split = artist.IndexOf(" \u2014 ", StringComparison.Ordinal);
+        return split > 0 ? artist.Substring(0, split) : artist;
+    }
+
+    // Name shown by the media card and the logs.
+    static string SourceLabel(string mode, string executable) {
+        if (String.Equals(mode, "external", StringComparison.OrdinalIgnoreCase))
+            return Path.GetFileNameWithoutExtension(executable);
+        if (String.Equals(mode, "ytmdesktop", StringComparison.OrdinalIgnoreCase)) return "YTMDesktop";
+        var player = FindPlayer(mode);
+        return player != null ? player.Label : "Spotify";
     }
 
     static bool YTMusicMetadataSource(string id) {
@@ -466,6 +516,7 @@ internal static class RadioDesktop {
                                         if(track!=null) {
                                             title=track.Title??"";
                                             artist=track.Artist??"";
+                                            if(sourceLabel=="Apple Music")artist=AppleMusicArtist(artist,track.AlbumTitle);
                                             if(renderCard)thumbnail=track.Thumbnail;
                                         }
                                         timedOut=false;
@@ -568,6 +619,17 @@ internal static class RadioDesktop {
             return 15;
         if(!SpotifyMetadataSource("SpotifyAB.SpotifyMusic_random!Spotify") ||
            !SpotifyMetadataSource(@"C:\Apps\Spotify.exe") ||
+            !PlayerMetadataSource(FindPlayer("applemusic"), "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App") ||
+            !PlayerMetadataSource(FindPlayer("tidal"), "com.squirrel.TIDAL.TIDAL") ||
+            !PlayerMetadataSource(FindPlayer("deezer"), "com.deezer.deezer-desktop") ||
+            !PlayerMetadataSource(FindPlayer("amazonmusic"), @"C:\Apps\Amazon Music.exe") ||
+            !PlayerMetadataSource(FindPlayer("qobuz"), "Qobuz.exe") ||
+            !PlayerMetadataSource(FindPlayer("cider"), "Cider.exe") ||
+            PlayerMetadataSource(FindPlayer("tidal"), "Spotify.exe") ||
+            PlayerMetadataSource(FindPlayer("deezer"), "MSEdge.deezer") ||
+            AppleMusicArtist("Artist \u2014 Album", "") != "Artist" ||
+            AppleMusicArtist("Artist \u2014 Album", "Album") != "Artist \u2014 Album" ||
+            AppleMusicArtist("Jay-Z", null) != "Jay-Z" ||
            !SpotifyMetadataSource("Spotify.Spotify") ||
            SpotifyMetadataSource("Browser.Spotify") || SpotifyMetadataSource(null))return 14;
         string ytmTitle, ytmArtist;
@@ -680,14 +742,15 @@ internal static class RadioDesktop {
                             var filter=SessionFilter(folder);
                             string selectedSource = Option(folder,"Source","Mode","app");
                             var metadata=new Thread(()=>TrackWatcher(name,stop,filter,card.Enabled,
-                                String.Equals(selectedSource,"external",StringComparison.OrdinalIgnoreCase) ?
-                                Path.GetFileNameWithoutExtension(Option(folder,"Source","ExecutablePath","")) :
-                                String.Equals(selectedSource,"ytmdesktop",StringComparison.OrdinalIgnoreCase) ? "YTMDesktop" : "Spotify",
+                                SourceLabel(selectedSource,Option(folder,"Source","ExecutablePath","")),
                                 Option(folder,"UI","MediaNotices","0")=="1"));
                             metadata.IsBackground=true;
                             metadata.Start();
-                            bool autoPlayOnTune = String.Equals(Option(folder,"Source","Mode","app"),"ytmdesktop",StringComparison.OrdinalIgnoreCase) &&
-                                Option(folder,"YTMDesktop","AutoPlayOnTune","0")=="1";
+                            // These players start on the first tune-in unless turned off; YTMDesktop stays opt-in.
+                            var player = FindPlayer(selectedSource);
+                            bool autoPlayOnTune = (String.Equals(selectedSource,"ytmdesktop",StringComparison.OrdinalIgnoreCase) &&
+                                Option(folder,"YTMDesktop","AutoPlayOnTune","0")=="1") ||
+                                (player != null && Option(folder,player.Section,"AutoPlayOnTune","1")=="1");
                             var pause=new Thread(()=>WatchGamePause(view,stop,transportReady,filter,autoPlayOnTune));
                             pause.IsBackground=true;
                             pause.Start();

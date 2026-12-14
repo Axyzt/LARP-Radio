@@ -431,8 +431,9 @@ void trial() {
                   spotifyKey, spotifyIndex, call(countNative));
     logLine(message);
     const auto settingsFile = moduleDirectory(radioModule) + L"SpotifyRadio.ini";
-    const auto sourceMode = AudioSource::load(settingsFile.c_str()).mode;
-    metadata_preview::setStationSource(sourceMode);
+    const auto audioSource = AudioSource::load(settingsFile.c_str());
+    const auto sourceMode = audioSource.mode;
+    metadata_preview::setStationSource(audioSource);
     wchar_t metadataBackend[48]{};
     GetPrivateProfileStringW(L"Compatibility", L"MetadataBackend", L"LayoutRefresh",
         metadataBackend, static_cast<DWORD>(std::size(metadataBackend)), settingsFile.c_str());
