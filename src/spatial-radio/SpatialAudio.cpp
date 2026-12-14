@@ -181,7 +181,8 @@ DWORD desktopSession(IMMDevice* endpoint, HRESULT& failure, const AudioSource& s
         if (!found) continue;
         if (source.matches(path)) {
             if (result && result != pid)
-                result = source.mode == AudioSource::Mode::Spotify || source.mode == AudioSource::Mode::YTMusicDesktop
+                result = source.mode == AudioSource::Mode::Spotify || source.mode == AudioSource::Mode::YTMusicDesktop ||
+                         source.mode == AudioSource::Mode::Player
                     ? sharedProcessTree(result, pid) : 0;
             else result = pid;
             if (!result) return 0xffffffff;

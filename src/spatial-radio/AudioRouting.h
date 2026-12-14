@@ -20,7 +20,7 @@ public:
 
     explicit AudioRouting(const wchar_t* settings, bool recover = true) : source_(AudioSource::load(settings)) {
         wchar_t value[512]{};
-        const wchar_t* section = source_.mode == AudioSource::Mode::YTMusicDesktop ? L"YTMDesktop" : L"AudioRouting";
+        const wchar_t* section = source_.routingSection();
         GetPrivateProfileStringW(section, L"SilentEndpointId", L"", value, ARRAYSIZE(value), settings);
         manualSink_ = value;
         GetPrivateProfileStringW(section, L"OutputEndpointId", L"", value, ARRAYSIZE(value), settings);
@@ -39,6 +39,7 @@ public:
     const AudioSource& source() const { return source_; }
     const wchar_t* sourceLabel() const {
         return source_.mode == AudioSource::Mode::YTMusicDesktop ? L"YTMDesktop" :
+               source_.mode == AudioSource::Mode::Player ? source_.player->label :
                source_.mode == AudioSource::Mode::External ? L"external player" : L"Spotify";
     }
 
@@ -87,7 +88,7 @@ public:
             return false;
         }
         // Write approval last. Until it succeeds, the normal mute check applies.
-        const wchar_t* section = source_.mode == AudioSource::Mode::YTMusicDesktop ? L"YTMDesktop" : L"AudioRouting";
+        const wchar_t* section = source_.routingSection();
         if (!WritePrivateProfileStringW(section, L"ConfirmSilentEndpoint", L"0", settings) ||
             !WritePrivateProfileStringW(section, L"SilentEndpointId", state.observedAlternative.c_str(), settings) ||
             !WritePrivateProfileStringW(section, L"ConfirmSilentEndpoint", L"1", settings)) {
