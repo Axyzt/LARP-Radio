@@ -51,7 +51,7 @@ foreach ($item in 'setup-transaction.mjs','prepare-wktt-logo.mjs','reencode-chun
 }
 $assets = Join-Path $sourceRoot 'assets'
 $null = New-Item -ItemType Directory -Path "$payload/engine/assets"
-foreach ($file in 'SpotifyRadio.rgb','YTMusicRadio.rgb','LocalMusicRadio.rgb') {
+foreach ($file in 'SpotifyRadio.rgb','YTMusicRadio.rgb','LocalMusicRadio.rgb','AppleMusicRadio.rgb','TIDALRadio.rgb','DeezerRadio.rgb','AmazonMusicRadio.rgb','QobuzRadio.rgb','CiderRadio.rgb') {
     Copy-Item -LiteralPath (Join-Path $assets $file) -Destination "$payload/engine/assets"
 }
 $null = New-Item -ItemType Directory -Path "$payload/engine/mods"
