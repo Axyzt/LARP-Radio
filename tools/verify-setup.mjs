@@ -318,7 +318,7 @@ async function sourceArtwork(fixture) {
     fs.writeFileSync(texture, Buffer.concat([prefix, compressed, Buffer.alloc(pad), trailer]));
     const original = await digest(texture);
     const opts = await settings(fixture);
-    const names = {app:'SpotifyRadio.rgb',ytmdesktop:'YTMusicRadio.rgb',folder:'LocalMusicRadio.rgb'};
+    const names = {app:'SpotifyRadio.rgb',ytmdesktop:'YTMusicRadio.rgb',folder:'LocalMusicRadio.rgb',applemusic:'AppleMusicRadio.rgb',tidal:'TIDALRadio.rgb',deezer:'DeezerRadio.rgb',amazonmusic:'AmazonMusicRadio.rgb',qobuz:'QobuzRadio.rgb',cider:'CiderRadio.rgb'};
     opts.patchArtwork = (from, stage, mode) => prepareWkttLogo(from, path.join(project, 'assets', names[mode]), stage);
     const syntheticPatch = opts.patchResource;
     opts.patchResource = (item, stage) => item.name === resourceNames[1]
@@ -358,7 +358,14 @@ async function sourceArtwork(fixture) {
     const youtube = await check('ytmdesktop');
     await change('folder', music);
     const local = await check('folder');
-    assert.equal(new Set([spotify, youtube, local]).size, 3);
+    const textures = new Set([spotify, youtube, local]);
+    for (const mode of ['applemusic', 'tidal', 'deezer', 'amazonmusic', 'qobuz', 'cider']) {
+        await change(mode);
+        assert.match(fs.readFileSync(ini(), 'utf16le'), new RegExp('Mode=' + mode));
+        textures.add(await check(mode));
+    }
+    assert.equal(textures.size, 9);
+    await change('folder', music);
     const priorIni = fs.readFileSync(ini());
     await runSetup('update', firstRunner(), fixture.game, opts);
     assert.deepEqual(fs.readFileSync(ini()), priorIni);
@@ -445,7 +452,7 @@ async function sourceArtwork(fixture) {
     await runSetup('uninstall', firstRunner(), fixture.game, opts);
     assert.equal(await digest(texture), original);
     assert(!fs.existsSync(backup));
-    console.log('Source artwork passed: three textures, recovered ownership and consent, shared protection, foreign edits, update, interrupted recovery and exact restoration.');
+    console.log('Source artwork passed: nine textures, recovered ownership and consent, shared protection, foreign edits, update, interrupted recovery and exact restoration.');
 }
 
 async function recoverySecurity(fixture) {

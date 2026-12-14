@@ -428,6 +428,12 @@ void verifySourceNames() {
     const Source sources[]{
         {L"\ufeff[Source]\r\nMode=app\r\n", "Spotify Radio"},
         {L"\ufeff[Source]\r\nMode=ytmdesktop\r\n", "YT Music Radio"},
+        {L"\ufeff[Source]\r\nMode=applemusic\r\n", "Apple Music Radio"},
+        {L"\ufeff[Source]\r\nMode=tidal\r\n", "TIDAL Radio"},
+        {L"\ufeff[Source]\r\nMode=deezer\r\n", "Deezer Radio"},
+        {L"\ufeff[Source]\r\nMode=amazonmusic\r\n", "Amazon Music Radio"},
+        {L"\ufeff[Source]\r\nMode=qobuz\r\n", "Qobuz Radio"},
+        {L"\ufeff[Source]\r\nMode=cider\r\n", "Cider Radio"},
         {L"\ufeff[Source]\r\nMode=folder\r\n", "Local Music Radio"},
     };
     // English, Brazilian Portuguese, simplified Chinese, traditional Chinese,
@@ -449,7 +455,7 @@ void verifySourceNames() {
         const size_t length = std::wcslen(source.ini);
         assert(std::fwrite(source.ini, sizeof(wchar_t), length, file) == length);
         assert(std::fclose(file) == 0);
-        setStationSource(AudioSource::load(ini).mode);
+        setStationSource(AudioSource::load(ini));
         assert(DeleteFileW(ini));
         assert(!std::strcmp(stationName(), source.name));
 
@@ -498,7 +504,7 @@ void verifySourceNames() {
         assert(title.shows("Autoplay next") && artist.shows("Another artist"));
     }
     desktop.store(nullptr);
-    setStationSource(AudioSource::Mode::Spotify);
+    setStationSource(AudioSource{});
 }
 
 void verifyPortableObserver() {

@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory=$true)][string]$Artwork,
-    [ValidateSet('SpotifyRadio','YTMusicRadio','LocalMusicRadio')][string]$Name = 'SpotifyRadio'
+    [ValidateSet('SpotifyRadio','YTMusicRadio','LocalMusicRadio','AppleMusicRadio','TIDALRadio','DeezerRadio','AmazonMusicRadio','QobuzRadio','CiderRadio')][string]$Name = 'SpotifyRadio'
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
