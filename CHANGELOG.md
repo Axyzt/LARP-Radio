@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add TIDAL, Deezer, Amazon Music, Qobuz and Cider desktop apps as sources, on the same path as Apple Music. Not yet tested in game.
+- Add Apple Music for Windows as a source (`Mode=applemusic`): its own station name and artwork, process capture of `AppleMusic.exe`, track title and artist through the Windows media session (the album that Apple Music appends to the artist is removed), and playback started on the first tune-in (`[AppleMusic] AutoPlayOnTune`). Not yet tested in game.
+
 ## 2.0.1
 
 - Apply the source’s artwork with the runner closed and show Spotify Radio, YT Music Radio, or Local Music Radio in the native selector. Preserve shared artwork and verified original-resource backups.

@@ -1,5 +1,7 @@
 # Spotify Radio v2.0.1
 
+> Fork of [alexguale0508/LARP-SpotifyRadio](https://github.com/alexguale0508/LARP-SpotifyRadio) by Alex Guale Muñoz (GPL-3.0-or-later). It adds Apple Music, TIDAL, Deezer, Amazon Music, Qobuz and Cider. These additions are not yet tested in game, and the release downloads linked below are the original ones without them.
+
 ![Spotify Radio station artwork](assets/SpotifyRadio.png)
 
 Spotify Radio is a Windows mod that brings your music to the game's radio wheel. It uses the WKTT station slot and supports Spotify desktop, YouTube Music through YTMDesktop, and local files. All three sources were tested in VODKA with both ViceHook and VISE. The maintainer confirmed the headphone switching and radio-wheel control fixes in-game.
@@ -24,6 +26,8 @@ Use Windows x64, the supported game's resources, and a runner with ViceHook or V
 | --- | --- |
 | **Spotify desktop** (default) | Play on **This computer**. Assign only Spotify to a separate playback output that is physically inaudible. Keep the game on its normal output. Use **Set up audio** and **Confirm and test** with the runner closed. |
 | **YTMDesktop** | Install and open the supported desktop app. Assign its playback manually to an alternate, inaudible output and leave the app unmuted. Its desktop integration and controls depend on the available media session. Browser tabs are unsupported. |
+| **Apple Music** (not yet tested in game) | Install the Apple Music app for Windows and play a song. Assign only Apple Music to an alternate, inaudible output, leave it unmuted, then use **Confirm and test**. iTunes and the web player are unsupported. |
+| **TIDAL, Deezer, Amazon Music, Qobuz, Cider** (not yet tested in game) | Same setup as Apple Music, with the desktop app. Web players are unsupported. |
 | **Local music** | Select a folder and optionally enable shuffle and subfolders. MP3, FLAC, WAV, M4A, AAC and WMA are supported when Windows Media Foundation can decode the file. No Internet, Spotify or alternate audio output is required. |
 
 ## Install, update or remove

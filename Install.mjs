@@ -23,7 +23,10 @@ const stationArtwork = {
     previous: '913340f6b74602446485e6237b02117a074008d1586bc837184d1ed1bfdfc779',
     current: '979f75acce4dc7c46065b3e819d44b44b6041496deb885fdf8ec368a8fe5d512',
 };
-const artworkFiles = Object.freeze({app: 'SpotifyRadio.rgb', ytmdesktop: 'YTMusicRadio.rgb', folder: 'LocalMusicRadio.rgb'});
+const artworkFiles = Object.freeze({app: 'SpotifyRadio.rgb', ytmdesktop: 'YTMusicRadio.rgb', folder: 'LocalMusicRadio.rgb',
+    applemusic: 'AppleMusicRadio.rgb',
+    tidal: 'TIDALRadio.rgb', deezer: 'DeezerRadio.rgb', amazonmusic: 'AmazonMusicRadio.rgb', qobuz: 'QobuzRadio.rgb', cider: 'CiderRadio.rgb'});
+const players = Object.freeze({applemusic: 'Apple Music', tidal: 'TIDAL', deezer: 'Deezer', amazonmusic: 'Amazon Music', qobuz: 'Qobuz', cider: 'Cider'});
 const artworkMode = mode => Object.hasOwn(artworkFiles, mode) ? mode : 'app';
 const artworkDeferred = 'The source was saved. The shared game artwork was kept because other runners may use it.';
 const artworkChanged = 'Updated the station artwork and preserved the original backup.';
@@ -678,7 +681,7 @@ export async function configureSource(layout, mode, folder, beforeCommit = () =>
 } = {}) {
     assert(!layout.pending, 'Recover the previous setup operation first.');
     assert(layout.manifest, 'Install Spotify Radio first.');
-    assert(mode === 'app' || mode === 'folder' || mode === 'ytmdesktop', 'Choose Spotify, local music or YTMDesktop.');
+    assert(Object.hasOwn(artworkFiles, mode), 'Choose Spotify, local music, YTMDesktop or ' + Object.values(players).join(', ') + '.');
     assert(folder == null || mode === 'folder', 'A music folder can only be selected in local music mode.');
     verifyLayout(layout);
     const ini = path.join(layout.mods, config);
@@ -948,7 +951,8 @@ async function main() {
                     ? await configureMusicFolder(layout, gameArg, undefined, options)
                     : await configureSource(layout, gameArg, undefined, undefined, options);
                 if (selected) console.log(selected);
-                else console.log(gameArg === 'ytmdesktop' ? 'YTMDesktop selected.' : 'Spotify desktop selected.');
+                else console.log(gameArg === 'ytmdesktop' ? 'YTMDesktop selected.' :
+                    Object.hasOwn(players, gameArg) ? players[gameArg] + ' selected.' : 'Spotify desktop selected.');
                 for (const message of artwork) console.log(message);
                 return;
             }
